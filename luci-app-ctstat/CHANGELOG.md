@@ -1,5 +1,65 @@
 # Changelog
 
+## 1.6.4-r1 — phone stacking no longer uses grid at all
+- **Root cause of the persistent two-column layout found**: a theme/ambient stylesheet was
+  overriding the `grid-template-columns` of the three history blocks, producing a 2-column
+  grid (Download + Upload on row 1, Total on row 2) even though the inline template said
+  single-column. The badge in 1.6.3 confirmed the JS decision was correct, so the layout
+  itself was at fault.
+- On phones the three blocks now use plain **`display:block`** with `width:100%` and a
+  `margin-bottom` between them - no grid template for a stylesheet to override. Desktop
+  keeps the three-column grid. All `.qos-hist-blocks` CSS rules were removed; the layout is
+  decided in one place in JS.
+- Added a computed-column diagnostic under the chart so a future report can tell the JS
+  decision from the actual rendered column count.
+
+## 1.6.3-r1 — phone detection via UA + DPR, with a visible layout badge
+- **Added two last-resort phone signals.** Some browsers in "desktop site" mode report a
+  980 px viewport, hide touch capability, and even fake `screen.width`; the only remaining
+  tells are the user agent string and a high device pixel ratio. `phoneLayout()` now returns
+  true on a mobile UA or on `devicePixelRatio >= 1.5` with a small physical screen.
+- **Added a visible layout badge** at the bottom of the history chart: `ctstat 1.6.3 ·
+  single-column mode` / `three-column mode`. It makes it obvious whether the new code is
+  actually loaded and which layout was chosen - useful when a browser caches the old script.
+  Localised in Simplified and Traditional Chinese.
+
+## 1.6.2-r1 — phone blocks stack for real (JS-detected)
+- **Fixed the history blocks still sitting side by side on phones.** 1.6.1 relied on CSS
+  media queries, but some Android browsers keep a 980 px CSS viewport and report no coarse
+  pointer, so neither query matched and the inline three-column template won. Column count is
+  now decided by the same `phoneLayout()` helper the live view uses (width + touch + physical
+  screen) and written inline, so it cannot be lost to CSS ordering, caching or a misreported
+  viewport. `orientationchange` was added alongside `resize` so rotation re-renders too.
+
+## 1.6.1-r1 — 50 rows, no device "Other", phone columns fixed
+- **Defaults 63 → 50** for `hist_top`: applications and destinations list 50 rows per
+  block, everything else is summed into “Other”. The option still accepts 8–200.
+- **Devices never show “Other” any more.**
+  - The live device list no longer folds the tail into one `(other)` row: `ROW_KEEP` used to
+    cut it at 40 devices, so the 41st device simply was not there.
+  - The history view now drops the `(other)` device entry left behind by older buckets
+    instead of rendering it as a grey “Other” row, and says so under the chart.
+- **Phone layout fixed for real.** The three ranking blocks used to read
+  `window.innerWidth` and switch to one column below 760 px; phones in “desktop site” mode
+  report 980 px, so all three blocks stayed in one row and every label was squeezed into a
+  sliver. Column count is now decided by CSS media queries, including a
+  `(pointer: coarse) and (max-width: 1024px)` fallback, so each block gets a full-width row.
+
+## 1.6.0-r1 — history rankings split into three blocks
+- **Historical rankings are now three independent blocks**: Download / Upload / Total, each
+  ranked by its own metric instead of sharing one order. Wide screens show the three blocks
+  side by side; phones stack them vertically, one full-width block per row.
+- **Click a block header to flip the sort direction** between descending (largest first) and
+  ascending. A small ▼/▲ next to the header shows the current direction, and every block
+  keeps its own direction.
+- **Applications and destinations list 63 rows by default**, with the remainder summed into a
+  grey “Other” row; devices are always listed in full and never get an “Other” row. The new
+  `hist_top` option (8–200, default 63) under *Settings → History* changes the limit.
+- The aggregator truncates every history bucket with the same `hist_top` value, so the stored
+  buckets and the rendered legend agree byte for byte.
+- Buckets written before the upgrade are not rewritten; the new limits apply to buckets
+  collected after the service restarts.
+
 ## 1.5.0-r1 — cleaner chart toolbar
 - Removed the gear **Settings** button from the chart toolbar (its URL returned 404).
 - Export JSON / Export CSV buttons now match the active theme's tab height and vertical offset.

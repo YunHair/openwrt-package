@@ -20,6 +20,8 @@ config ctstat 'global'
 	#option persist_dir_5m ''
 	#option persist_dir_1h ''
 	#option persist_dir_1d '/etc/ctstat-data'
+	# history: applications/destinations stored per bucket (8..200); devices are always stored individually
+	option hist_top '50'
 	option domain_auto_update '1'
 	option domain_update_days '7'
 	# auto = GitHub first, then public mirrors; or github / ghfast / ghproxy / gh-proxy / moeyy / custom

@@ -1052,3 +1052,30 @@ msgstr "下載的列表不含任何分組 — 已拒絕使用。"
 
 msgid "The downloaded list could not be parsed — the previous one was kept."
 msgstr "下載的列表無法解析 — 繼續使用原列表。"
+
+msgid "Applications and destinations per bucket"
+msgstr "每個時間桶保留的應用和目標數"
+
+msgid "How many applications and destinations each history bucket keeps individually; the rest is summed as \"Other\". Devices are always kept individually. Larger values make the history files and their RAM mirror bigger. Default: 50."
+msgstr "每個歷史時間桶單獨保留多少個應用和目標，其餘合併為「其他」。裝置始終單獨保留。數值越大，歷史檔案和記憶體鏡像越大。預設：50。"
+
+msgid "applications and destinations per bucket"
+msgstr "每個時間桶保留的應用和目標數"
+
+msgid "Other"
+msgstr "其他"
+
+msgid "Click to toggle sort order"
+msgstr "點擊切換排序方向"
+
+msgid "Buckets written before the upgrade still hold a folded device row; those bytes cannot be split per device and are left out here."
+msgstr "升級前寫入的歷史桶裡仍有折疊的裝置項，這部分流量無法拆分到具體裝置，此處不計入。"
+
+msgid "single-column mode"
+msgstr "單欄模式"
+
+msgid "three-column mode"
+msgstr "三欄模式"
+
+msgid "layout badge: %s · computed columns: %d"
+msgstr "版面標記：%s · 實際欄數：%d"

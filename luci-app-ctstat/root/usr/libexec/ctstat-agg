@@ -116,6 +116,7 @@ command -v tc_mem_watch >/dev/null 2>&1 || tc_mem_watch() { wait "$1" 2>/dev/nul
 tc_cfg FASTPATH 1 int            # skip unchanged conntrack entries without parsing them (option fastpath, 0 = off)
 tc_cfg HIST_SEC 300 pint;        tc_cfg HIST_KEEP 288 pint
 tc_cfg HIST_HOUR_KEEP 744 pint;  tc_cfg HIST_DAY_KEEP 400 pint
+tc_cfg HIST_TOP 50 int           # applications/destinations stored per history bucket (option hist_top); devices are never folded
 tc_cfg HOST_MAX 200 int;         tc_cfg APP_MAX 400 int;         tc_cfg ROW_KEEP 40 int
 INTERVAL_MAX="${INTERVAL_MAX:-20}"; ADAPT_BUDGET="${ADAPT_BUDGET:-0.45}"
 HOSTS_REFRESH_SEC="${HOSTS_REFRESH_SEC:-180}"; GUA_REFRESH_SEC="${GUA_REFRESH_SEC:-300}"
@@ -2318,6 +2319,12 @@ function rel_json(t, owner, lab,   ok, j, r) {
 
 function hist_topk(K, withname, nc,   i, best, bi, s, oi, oo, picked, na) {
     s = ""; oi = 0; oo = 0
+    # Everything fits (devices): no ranking pass and no "(other)" bucket needed.
+    if (K >= nc) {
+        for (i = 1; i <= nc; i++)
+            s = s sprintf("%s\"%s\":[%.0f,%.0f%s%s]", (s == "" ? "" : ","), json_text(cn[i]), ci[i], co[i], (withname ? ",\"" json_text(cx[i]) "\"" : ""), (cr[i] != "" ? "," cr[i] : ""))
+        return s
+    }
     # Entries carrying a warning (ca[i]) are always kept, up to 8 on top of the K biggest, so a small
     # warned application / device / destination is never folded into "(other)" and loses its marker.
     for (na = 0; na < 8; na++) {
@@ -2375,7 +2382,7 @@ function hist_close(T, elapsed,   di, dov, tin, tout, as, ds, hs, nc, a, k, ep, 
         sa_in[T, a] = aib[a]; sa_out[T, a] = aob[a]
         if (di + dov > 0) { nc++; cn[nc] = a; ci[nc] = di; co[nc] = dov; ca[nc] = (a ~ / ⚠$/); cr[nc] = rel_json("a", a, 0); tin += di; tout += dov }
     }
-    as = hist_topk(12, 0, nc)
+    as = hist_topk(HIST_TOP, 0, nc)
     nc = 0
     split("", cn); split("", ci); split("", co); split("", cx); split("", ca); split("", cr)
     for (k in dseen) {
@@ -2386,7 +2393,8 @@ function hist_close(T, elapsed,   di, dov, tin, tout, as, ds, hs, nc, a, k, ep, 
         delete dal[T, k]
         if (di + dov > 0) { nc++; cn[nc] = k; ci[nc] = di; co[nc] = dov; ca[nc] = flagged; cx[nc] = dev_label(k) (flagged ? " ⚠" : ""); cr[nc] = rel_json("d", k, 0) }
     }
-    ds = hist_topk(8, 1, nc)
+    # Devices: every device gets its own history entry, no "(other)" folding.
+    ds = hist_topk(nc, 1, nc)
     nc = 0
     split("", cn); split("", ci); split("", co); split("", cx); split("", ca); split("", cr)
     for (k in hseen) {
@@ -2394,7 +2402,7 @@ function hist_close(T, elapsed,   di, dov, tin, tout, as, ds, hs, nc, a, k, ep, 
         sh_in[T, k] = hib[k]; sh_out[T, k] = hob[k]
         if (di + dov > 0) { nc++; cn[nc] = k; ci[nc] = di; co[nc] = dov; ca[nc] = (k ~ / ⚠$/); cr[nc] = rel_json("h", k, 1) }
     }
-    hs = hist_topk(12, 0, nc)
+    hs = hist_topk(HIST_TOP, 0, nc)
     rxdd = shd_rx - ssh_rx_d[T]; rxde = she_rx - ssh_rx_e[T]
     txdd = shd_tx - ssh_tx_d[T]; txde = she_tx - ssh_tx_e[T]
     ssh_rx_d[T] = shd_rx; ssh_rx_e[T] = she_rx; ssh_tx_d[T] = shd_tx; ssh_tx_e[T] = she_tx
@@ -2743,9 +2751,10 @@ function jcnt(ib, ip_, ob, op_) {
     return sprintf("\"in_bytes\":%.0f,\"in_packets\":%.0f,\"out_bytes\":%.0f,\"out_packets\":%.0f", ib + 0, ip_ + 0, ob + 0, op_ + 0)
 }
 
-# Live JSON size: the page shows at most ~22 rows per view, so only the ROW_KEEP most
-# active (by current rate) and the ROW_KEEP biggest (by volume) devices / destinations are
-# listed individually; everything else is summed into one "(other)" entry with a "count".
+# Live JSON size: destinations can number in the thousands, so only the ROW_KEEP most active
+# (by current rate) and the ROW_KEEP biggest (by volume) are listed individually; the rest is
+# summed into one "(other)" entry with a "count". Devices are always listed in full - there
+# are only a few dozen of them, and hiding the tail hides the one device being looked for.
 # Rates and byte counts are additive, so the sums stay exact. History and totals are not
 # affected (they use the full tables). ROW_KEEP = 0 disables folding.
 function row_keep(t, seen, bi, bo, keep,   k, c, i, sc) {
@@ -2796,8 +2805,10 @@ function emit(t,   s, tmp, a, first, k, nm, i, j, sc, nt, tsc, tky, pd, tot, n2,
     }
 
     split("", keepD); split("", keepH)
-    row_keep("d", dseen, dib, dob, keepD)
-    if ("router" in dseen) keepD["router"] = 1     # never fold the Router device into "(other)"
+    # Devices are always listed in full. A home network has a few dozen clients, and folding the
+    # tail into "(other)" hides exactly the device someone opened this page to find. Destinations
+    # keep the folding - there can be thousands of them.
+    for (k in dseen) keepD[k] = 1
     row_keep("h", hseen, hib, hob, keepH)
 
     first = 1
@@ -2935,6 +2946,7 @@ BEGIN {
     CAL_K = int(CAL_WIN / INTERVAL + 0.5); if (CAL_K < 2) CAL_K = 2
     APP_MAX += 0; MX_MAX += 0; PAIR_MAX += 0; TOOLTIPS += 0; TOOLTIP_EVERY += 0
     HIST_DETAIL += 0; HIST_REL = 5          # related entries stored per history entry (tooltip detail rows)
+    HIST_TOP += 0; if (HIST_TOP < 8) HIST_TOP = 8; if (HIST_TOP > 200) HIST_TOP = 200
     IDLE_LONG_P = int(TBL_IDLE_LONG / INTERVAL) + 5
     IDLE_SHORT_P = int(TBL_IDLE_SHORT / INTERVAL) + 5
     IDLE_MIN_P = int(TBL_IDLE_SHORT / 5 / INTERVAL) + 2   # last resort: idle for about 2 minutes
@@ -3093,7 +3105,7 @@ CT_AWK_PROGRAM_END
 
 $AWK -v CT_FILE="$CT_FILE" -v OUT="$OUT_DIR" -v INTERVAL="$INTERVAL" \
     -v PERSIST_DIR="$PERSIST_DIR" -v PERSIST_TARGETS="$PERSIST_TARGETS" -v PERSIST_MOUNT="$PERSIST_MOUNT" -v PERSIST_SEC="$PERSIST_SEC" -v TOUT="$TOUT" -v TOUT4="$TOUT4" \
-    -v HIST_SEC="$HIST_SEC" -v HIST_KEEP="$HIST_KEEP" -v HIST_HOUR_KEEP="$HIST_HOUR_KEEP" -v HIST_DAY_KEEP="$HIST_DAY_KEEP" \
+    -v HIST_SEC="$HIST_SEC" -v HIST_KEEP="$HIST_KEEP" -v HIST_HOUR_KEEP="$HIST_HOUR_KEEP" -v HIST_DAY_KEEP="$HIST_DAY_KEEP" -v HIST_TOP="$HIST_TOP" \
     -v HOUR_SEC="$HOUR_SEC" -v DAY_SEC="$DAY_SEC" -v WPID="$$" -v STOPFILE="$STOPFILE" -v RESETFILE="$RESETFILE" -v PIDFILE="$PIDFILE" \
     -v V6HELPER="$V6HELPER" -v HOSTS_HELPER="$HOSTS_HELPER" -v CT_HELPER="$CT_HELPER" \
     -v FASTPATH="$FASTPATH" -v INTERVAL_MAX="$INTERVAL_MAX" -v ADAPT_BUDGET="$ADAPT_BUDGET" -v HOSTS_REFRESH_SEC="$HOSTS_REFRESH_SEC" -v GUA_REFRESH_SEC="$GUA_REFRESH_SEC" \
