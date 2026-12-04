@@ -1,0 +1,371 @@
+#!/bin/sh /etc/rc.common
+# FileBrowser Quantum 服务管理脚本
+START=99
+STOP=15
+USE_PROCD=1
+
+# rc.common 只认识内置动作；genconfig / detectarch 必须显式注册为扩展命令，
+# 否则 `init.d/xxx genconfig` 只会打印 Usage，配置永远不会重建。
+EXTRA_COMMANDS="genconfig detectarch clearpwd"
+EXTRA_HELP="	genconfig	Regenerate config.yaml from UCI settings
+	detectarch	Print the detected release architecture
+	clearpwd	Drop the bootstrap admin password from config.yaml"
+
+CRON_FILE=/etc/crontabs/root
+CRON_TAG=luci-app-filebrowser-quantum-autoupdate
+UPDATE_SCRIPT=/usr/libexec/filebrowser-quantum-update.sh
+LOGTRIM_SCRIPT=/usr/libexec/filebrowser-quantum-logtrim.sh
+PKG_SCRIPT=/usr/libexec/filebrowser-quantum-package.sh
+LOGDIR=/tmp/filebrowser-quantum-update
+LOGFILE=$LOGDIR/filebrowser-start.log
+
+log_msg() { logger -t filebrowser-quantum -p daemon.info "$1"; }
+
+init_config() {
+	local v key var def kv rest
+	for kv in \
+		"enabled=ENABLED=0" \
+		"binpath=PROG=/usr/bin/filebrowser" \
+		"configdir=CONFDIR=/etc/filebrowser" \
+		"port=PORT=8080" \
+		"source_path=SOURCE_PATH=/mnt" \
+		"arch=ARCH=auto" \
+		"release_type=RELEASE_TYPE=stable" \
+		"respawn_threshold=RESPAWN_THRESHOLD=3600" \
+		"respawn_timeout=RESPAWN_TIMEOUT=30" \
+		"respawn_retry=RESPAWN_RETRY=5" \
+		"auto_update=AUTO_UPDATE=0" \
+		"update_interval=UPDATE_INTERVAL=7" \
+		"update_time=UPDATE_TIME=03:00" \
+		"delay=DELAY=60" \
+		"default_password=DEFAULT_PASSWORD=admin888"
+	do
+		key="${kv%%=*}"
+		rest="${kv#*=}"
+		var="${rest%%=*}"
+		def="${rest#*=}"
+		v="$(uci -q get filebrowser_quantum.filebrowser.$key)"
+		eval "$var=\"\${v:-$def}\""
+	done
+	CFGFILE="$CONFDIR/config.yaml"
+	DBFILE="$CONFDIR/filebrowser.sqlite"
+}
+
+# 源名称：FileBrowser 用它拼 URL（/files/<name>/...）。路径为 / 时上游默认名称
+# 是 "/"，面包屑会拼出 /files///etc/ 这种坏链接（点了没反应），必须显式命名。
+source_name_for() {
+	local p="$1" n
+	while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+	if [ "$p" = "/" ] || [ -z "$p" ]; then echo "root"; return 0; fi
+	n=$(basename "$p" 2>/dev/null)
+	n=$(printf '%s' "$n" | sed 's/[^A-Za-z0-9._-]/-/g; s/^-*//; s/-*$//')
+	[ -n "$n" ] || n=root
+	echo "$n"
+}
+
+# 旧版生成的 config.yaml 没有 name:，source_path=/ 时面包屑链接不可点。
+# 只在「有 - path: 但该源没有 name:」时就地补一行，不改动其它配置。
+ensure_source_name() {
+	[ -f "$CFGFILE" ] || return 0
+	local sn tmp cfgpath
+	# 配置里的路径与 UCI 不一致时说明用户手改过，不动它
+	cfgpath=$(sed -n "s/^[[:space:]]*- path:[[:space:]]*'\{0,1\}\([^']*\)'\{0,1\}[[:space:]]*$/\1/p" "$CFGFILE" 2>/dev/null | head -1)
+	[ "$cfgpath" = "$SOURCE_PATH" ] || return 0
+	sn=$(source_name_for "$SOURCE_PATH")
+	sn=$(printf '%s' "$sn" | sed "s/'/''/g")
+	tmp="$CFGFILE.tmp.$$"
+	awk -v name="$sn" '
+		function indent_of(l) { match(l, /^[ \t]*/); return RLENGTH }
+		{ line[NR] = $0 }
+		END {
+			q = sprintf("%c", 39)
+			# 只处理本插件生成的单源配置；多源配置是用户手改的，不碰
+			total = 0
+			for (k = 1; k <= NR; k++) if (line[k] ~ /^[ \t]*- path:/) total++
+			if (total != 1) {
+				for (k = 1; k <= NR; k++) print line[k]
+				exit
+			}
+			for (i = 1; i <= NR; i++) {
+				print line[i]
+				if (line[i] !~ /^[ \t]*- path:/) continue
+				ind = indent_of(line[i]); has = 0
+				# 扫描该源的整个块：name 可能在 config 之后，不能只看下一行
+				for (j = i + 1; j <= NR; j++) {
+					if (line[j] ~ /^[ \t]*- / || indent_of(line[j]) < ind) break
+					if (line[j] ~ /^[ \t]*name:[ \t]/ || line[j] ~ /^[ \t]*name:[ \t]*$/) { has = 1; break }
+				}
+				if (!has) print substr(line[i], 1, ind) "  name: " q name q
+			}
+		}' "$CFGFILE" > "$tmp" 2>/dev/null
+	if [ -s "$tmp" ] && ! cmp -s "$CFGFILE" "$tmp"; then
+		mv -f "$tmp" "$CFGFILE"
+		chmod 600 "$CFGFILE" 2>/dev/null
+		log_msg "Added source name '$sn' to config.yaml (fixes breadcrumb links)"
+	else
+		rm -f "$tmp" 2>/dev/null
+	fi
+}
+
+# 写入 config.yaml。
+#
+# 初始密码只在数据库还不存在（真正首次启动）时写进 auth.methods.password.adminPassword：
+# 上游把这个字段当成“每次启动都同步到管理员账号”的覆盖值，留在文件里会导致用户
+# 在网页/插件里改过的密码在下次重启后被重置回默认值。因此首次建库完成后必须调用
+# clear_bootstrap_password 把它删掉（见 .bootstrap_admin_password 标记）。
+write_config() {
+	init_config
+	mkdir -p "$CONFDIR" "$LOGDIR"
+	local sp sn db dp pwdline=""
+	sp=$(printf '%s' "$SOURCE_PATH" | sed "s/'/''/g")
+	sn=$(source_name_for "$SOURCE_PATH" | sed "s/'/''/g")
+	db=$(printf '%s' "$DBFILE" | sed "s/'/''/g")
+	if [ ! -f "$DBFILE" ] && [ -n "$DEFAULT_PASSWORD" ]; then
+		dp=$(printf '%s' "$DEFAULT_PASSWORD" | sed "s/'/''/g")
+		pwdline="      adminPassword: '$dp'"
+	fi
+	cat > "$CFGFILE" <<EOF
+# 由 luci-app-filebrowser-quantum 生成，首次启动后由 FileBrowser Quantum 自行维护。
+# 修改端口/共享目录请到 LuCI 插件页保存，或删除本文件后重启以重新生成。
+http:
+  port: $PORT
+server:
+  sources:
+    - path: '$sp'
+      name: '$sn'
+      config:
+        defaultEnabled: true
+  database:
+    path: '$db'
+auth:
+  methods:
+    password:
+      enabled: true
+      adminUsername: admin
+EOF
+	if [ -n "$pwdline" ]; then
+		printf '%s\n' "$pwdline" >> "$CFGFILE"
+		: > "$CONFDIR/.bootstrap_admin_password"
+		chmod 600 "$CONFDIR/.bootstrap_admin_password" 2>/dev/null
+		log_msg "Seeded initial admin password for the first start"
+	fi
+	chmod 600 "$CFGFILE"
+}
+
+# 首次建库后移除 config.yaml 里的初始密码，避免每次启动重置管理员密码。
+# 只处理本插件写入的那一份（用标记文件区分，用户手改的 adminPassword 不动）。
+clear_bootstrap_password() {
+	init_config
+	local marker="$CONFDIR/.bootstrap_admin_password" tmp
+	[ -f "$CFGFILE" ] || return 0
+	[ -f "$marker" ] || return 0
+	# 数据库还没建好 → 首次启动没完成，保留初始密码等下次启动
+	[ -f "$DBFILE" ] || return 0
+	if ! grep -q '^[[:space:]]*adminPassword:' "$CFGFILE" 2>/dev/null; then
+		rm -f "$marker" 2>/dev/null
+		return 0
+	fi
+	tmp="$CFGFILE.tmp.$$"
+	awk '!/^[[:space:]]*adminPassword:/' "$CFGFILE" > "$tmp" 2>/dev/null
+	if [ -s "$tmp" ] && ! cmp -s "$CFGFILE" "$tmp"; then
+		mv -f "$tmp" "$CFGFILE"
+		chmod 600 "$CFGFILE" 2>/dev/null
+		log_msg "Removed initial admin password from config.yaml"
+	else
+		rm -f "$tmp" 2>/dev/null
+	fi
+	rm -f "$marker" 2>/dev/null
+}
+
+# 建库发生在服务启动后 2~3 秒，这里异步清理，避免阻塞 procd 启动。
+schedule_bootstrap_password_clear() {
+	init_config
+	[ -f "$CONFDIR/.bootstrap_admin_password" ] || return 0
+	if command -v setsid >/dev/null 2>&1; then
+		( setsid sh -c "sleep 15; /etc/init.d/filebrowser-quantum clearpwd" >/dev/null 2>&1 & )
+	else
+		( sleep 15; /etc/init.d/filebrowser-quantum clearpwd ) >/dev/null 2>&1 &
+	fi
+}
+
+# 仅在 config.yaml 不存在时按 UCI 模板生成，避免覆盖用户在 Web UI 内的设置。
+# 用户可通过「重建配置」动作主动覆盖。
+generate_config() {
+	init_config
+	[ -f "$CFGFILE" ] && return 0
+	write_config
+	log_msg "Generated config.yaml (port=$PORT source=$SOURCE_PATH)"
+}
+
+# 强制重建 config.yaml（保留数据库），供界面配置变更后调用。
+regen_config() {
+	write_config
+	log_msg "Regenerated config.yaml (port=$PORT source=$SOURCE_PATH)"
+}
+
+kill_all_filebrowser() {
+	local pids pid filtered pname
+	pname=$(basename "$PROG" 2>/dev/null)
+	[ -n "$pname" ] || pname=filebrowser
+	pids=$(pidof "$pname" 2>/dev/null)
+	filtered=""
+	for pid in $pids; do
+		[ "$pid" = "$$" ] && continue
+		filtered="$filtered $pid"
+	done
+	pids="$filtered"
+	if [ -n "$pids" ]; then
+		log_msg "Stopping existing FileBrowser processes: $pids"
+		kill $pids 2>/dev/null
+		sleep 1
+		pids=$(pidof "$pname" 2>/dev/null)
+		filtered=""
+		for pid in $pids; do
+			[ "$pid" = "$$" ] && continue
+			filtered="$filtered $pid"
+		done
+		pids="$filtered"
+		[ -n "$pids" ] && { log_msg "Force killing: $pids"; kill -9 $pids 2>/dev/null; }
+	fi
+}
+
+# 生成 cron 时间部分（5 段），命令由调用处追加。
+# 只由 update_time + update_interval 生成，保证计划与界面显示一致。
+build_cron_spec() {
+	local iv hour min
+	hour=$(printf '%s:0' "$UPDATE_TIME" | cut -d: -f1)
+	min=$(printf '%s:0' "$UPDATE_TIME" | cut -d: -f2)
+	case "$hour" in ''|*[!0-9]*) hour=3 ;; *) hour=$(printf '%s' "$hour" | sed 's/^0*//'); hour=${hour:-0} ;; esac
+	case "$min" in ''|*[!0-9]*) min=0 ;; *) min=$(printf '%s' "$min" | sed 's/^0*//'); min=${min:-0} ;; esac
+	[ "$hour" -le 23 ] || hour=3
+	[ "$min" -le 59 ] || min=0
+	case "$UPDATE_INTERVAL" in ''|*[!0-9]*) iv=7 ;; *) iv="$UPDATE_INTERVAL" ;; esac
+	[ "$iv" -ge 1 ] || iv=7
+	[ "$iv" -gt 365 ] && iv=365
+	if [ "$iv" -eq 1 ] || [ "$iv" -gt 28 ]; then
+		printf '%d %d * * *' "$min" "$hour"
+	else
+		printf '%d %d */%d * *' "$min" "$hour" "$iv"
+	fi
+}
+
+sync_cron() {
+	local current want
+	if [ "$AUTO_UPDATE" != "1" ]; then
+		current=$(grep -F "$CRON_TAG" "$CRON_FILE" 2>/dev/null)
+		[ -z "$current" ] && return 0
+		sed -i "/${CRON_TAG}/d" "$CRON_FILE" 2>/dev/null
+		log_msg "Auto update cron removed."
+		/etc/init.d/cron restart >/dev/null 2>&1
+		return 0
+	fi
+	want="$(build_cron_spec) $UPDATE_SCRIPT #${CRON_TAG}"
+	current=$(grep -F "$CRON_TAG" "$CRON_FILE" 2>/dev/null)
+	[ "$current" = "$want" ] && return 0
+	mkdir -p "${CRON_FILE%/*}"
+	[ -f "$CRON_FILE" ] || : > "$CRON_FILE"
+	sed -i "/${CRON_TAG}/d" "$CRON_FILE" 2>/dev/null
+	echo "$want" >> "$CRON_FILE"
+	log_msg "Auto update cron set: $want"
+	/etc/init.d/cron restart >/dev/null 2>&1
+}
+
+start_service() {
+	init_config
+	sync_cron
+	generate_config
+	ensure_source_name
+
+	[ "$ENABLED" = "1" ] || { log_msg "FileBrowser Quantum is disabled, skipping start."; return 0; }
+
+	if [ ! -x "$PROG" ]; then
+		uci -q set filebrowser_quantum.filebrowser.installed_version='' 2>/dev/null
+		uci -q commit filebrowser_quantum 2>/dev/null
+		if [ -x "$UPDATE_SCRIPT" ]; then
+			log_msg "Binary not found, triggering download..."
+			( setsid sh -c "$UPDATE_SCRIPT auto manual" >/dev/null 2>&1 & )
+		fi
+		return 0
+	fi
+
+	[ "$(awk -F. '{print $1}' /proc/uptime)" -lt 120 ] && {
+		log_msg "Delaying start by ${DELAY}s..."
+		sleep "$DELAY"
+	}
+	: > "$LOGFILE"
+
+	procd_open_instance
+	procd_set_param command /bin/sh -c "cd \"$CONFDIR\" && exec \"$PROG\" -c \"$CFGFILE\" >> \"$LOGFILE\" 2>&1"
+	procd_set_param respawn "$RESPAWN_THRESHOLD" "$RESPAWN_TIMEOUT" "$RESPAWN_RETRY"
+	procd_set_param limits nofile="65535 65535"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	start_log_guard
+	schedule_bootstrap_password_clear
+	log_msg "FileBrowser Quantum started (port=${PORT} configdir=${CONFDIR})"
+}
+
+# 日志守卫：tmpfs 上的运行日志不能无限增长，作为 procd 第二实例随服务启停。
+start_log_guard() {
+	[ -x "$LOGTRIM_SCRIPT" ] || return 0
+	procd_open_instance log_guard
+	procd_set_param command "$LOGTRIM_SCRIPT" "$LOGFILE"
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}
+
+stop_service() {
+	init_config
+	# 兜底清理：procd 按 binpath 参数匹配进程；自定义文件名/路径变更时可能残留，
+	# 这里按 basename 再清一次（stop_service 是 rc.common 标准钩子，会被可靠调用）。
+	kill_all_filebrowser
+	# 停止时数据库一定已建好，是清理初始密码最可靠的时机
+	clear_bootstrap_password
+	log_msg "FileBrowser Quantum stop requested."
+}
+
+reload_service() {
+	init_config
+	sync_cron
+}
+
+stop_for_restart() {
+	procd_lock
+	stop_service "$@"
+	if procd_running filebrowser-quantum; then
+		procd_kill filebrowser-quantum "$@" >/dev/null 2>&1
+	fi
+	kill_all_filebrowser
+}
+
+restart() {
+	log_msg "FileBrowser Quantum restart requested."
+	stop_for_restart "$@"
+	init_config
+	if [ "$ENABLED" = "1" ]; then
+		start "$@"
+	else
+		log_msg "Restart skipped because it is disabled."
+	fi
+}
+
+service_triggers() {
+	procd_add_reload_trigger filebrowser_quantum
+}
+
+# 供 rpcd / 命令行主动调用的动作（由 EXTRA_COMMANDS 注册）
+genconfig() {
+	regen_config
+}
+
+detectarch() {
+	init_config
+	sh "$UPDATE_SCRIPT" detect_arch
+}
+
+# 供启动后的异步任务 / 命令行调用：移除首启写入的初始密码
+clearpwd() {
+	clear_bootstrap_password
+}

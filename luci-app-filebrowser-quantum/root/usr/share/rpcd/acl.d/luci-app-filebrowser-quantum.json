@@ -1,0 +1,17 @@
+{
+	"luci-app-filebrowser-quantum": {
+		"description": "Grant access to FileBrowser Quantum LuCI app",
+		"read": {
+			"ubus": {
+				"luci.filebrowser-quantum": [ "*" ]
+			},
+			"uci": [ "filebrowser_quantum" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.filebrowser-quantum": [ "*" ]
+			},
+			"uci": [ "filebrowser_quantum" ]
+		}
+	}
+}

@@ -1,0 +1,906 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-filebrowser-quantum 1.1\n"
+"Language: zh_Hans\n"
+"Language-Team: Chinese (Simplified)\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "(No log)"
+msgstr "暂无日志"
+
+msgid "(fresh install only; log in with it directly - no need to set a password here. Ignore this if you have already changed it.)"
+msgstr "（仅全新安装时有效，可直接用它登录，无需在此设置；若已改过密码请忽略）"
+
+msgid "(triggers daily, the interval is enforced by the script)"
+msgstr "（每天触发，间隔由脚本判定）"
+
+msgid "0 means unlimited"
+msgstr "0 表示不限制"
+
+msgid "1-365 days"
+msgstr "1-365 天"
+
+msgid "A valid 5-field expression overrides interval and time"
+msgstr "填写合法的 5 段表达式时优先于间隔与时刻"
+
+msgid "Access Info"
+msgstr "访问信息"
+
+msgid "Address"
+msgstr "访问地址"
+
+msgid "Admin Password"
+msgstr "管理员密码"
+
+msgid "Advanced: a valid 5-field expression overrides the two items above. Leave empty to generate automatically."
+msgstr "高级：合法的 5 段表达式优先于上面两项；留空则自动生成。"
+
+msgid "Already up to date"
+msgstr "已是最新版本"
+
+msgid "An update task is already running"
+msgstr "已有更新任务在运行"
+
+msgid "Applied when you save; the service restarts afterwards."
+msgstr "保存后生效，随后服务会重启。"
+
+msgid "Architecture"
+msgstr "架构"
+
+msgid "Architecture changed, check upstream again"
+msgstr "架构已更改，请重新检查更新"
+
+msgid "At least 8 chars"
+msgstr "至少 8 位"
+
+msgid "Auto"
+msgstr "自动"
+
+msgid "Auto Update"
+msgstr "自动更新"
+
+msgid "Auto Update Log"
+msgstr "自动更新日志"
+
+msgid "Auto update follows the schedule on the Configuration page; you can also trigger it once manually through the same path."
+msgstr "自动更新按「配置」页的计划执行；也可手动触发一次，与定时任务走同一链路。"
+
+msgid "Auto update is running in the background."
+msgstr "自动更新已在后台执行。"
+
+msgid "Auto update settings saved."
+msgstr "自动更新设置已保存。"
+
+msgid "Auto-detect"
+msgstr "自动检测"
+
+msgid "Available Versions (after Check Upstream)"
+msgstr "可用版本（检查更新后显示）"
+
+msgid "Basic Settings"
+msgstr "基本设置"
+
+msgid "Beta (all versions)"
+msgstr "预览版 (beta，含全部版本)"
+
+msgid "Beta includes pre-release versions when checking upstream."
+msgstr "检查更新时包含预览版（beta）。"
+
+msgid "Binary Path"
+msgstr "二进制路径"
+
+msgid "Binary Program Path"
+msgstr "二进制程序路径"
+
+msgid "Binary Version"
+msgstr "程序版本"
+
+msgid "Binary not found in archive"
+msgstr "压缩包内未找到程序文件"
+
+msgid "Binary not found, please install it first"
+msgstr "未找到程序文件，请先安装"
+
+msgid "Binary not found. Install it on the Download & Update page, or set a custom path on the Configuration page."
+msgstr "未检测到二进制程序，请到「下载与更新」页安装，或在「配置」页自定义二进制路径。"
+
+msgid "Binary path must be a non-empty absolute path"
+msgstr "二进制路径必须是非空绝对路径"
+
+msgid "CPU Usage"
+msgstr "CPU 使用率"
+
+msgid "Cache cleared."
+msgstr "缓存已清理。"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Cannot reach github.com. Set a GitHub mirror above (e.g. https://ghfast.top/), then retry."
+msgstr "无法访问 github.com。请在上方填写 GitHub 加速镜像（如 https://ghfast.top/）后重试。"
+
+msgid "Check & Install"
+msgstr "检查与安装"
+
+msgid "Check Interval (days)"
+msgstr "更新间隔（天）"
+
+msgid "Check Upstream"
+msgstr "检查更新"
+
+msgid "Check and install the latest version right now?"
+msgstr "立即检查并安装最新版本？"
+
+msgid "Check failed"
+msgstr "检查失败"
+
+msgid "Check timed out. If github.com is unreachable, set a GitHub mirror below and retry."
+msgstr "检查超时。若无法直连 GitHub，请在下方填写加速镜像后重试。"
+
+msgid "Check upstream on schedule; download and install only when behind"
+msgstr "按计划检查上游，仅在落后时下载安装"
+
+msgid "Check upstream on schedule; download and install only when behind."
+msgstr "按计划检查上游，仅在落后时下载安装。"
+
+msgid "Check upstream releases and install or update the FileBrowser Quantum binary."
+msgstr "检查上游版本，安装或更新 FileBrowser Quantum 程序。"
+
+msgid "Checking upstream…"
+msgstr "正在检查上游…"
+
+msgid "Clear"
+msgstr "清理"
+
+msgid "Clear Cache"
+msgstr "清理临时文件"
+
+msgid "Clear all update cache and logs?"
+msgstr "清空全部更新缓存与日志？"
+
+msgid "Cleared"
+msgstr "已清理"
+
+msgid "Click Check Upstream to list releases available for this architecture"
+msgstr "点击「检查更新」列出适用于当前架构的版本"
+
+msgid "Click Check Upstream to list releases for this architecture"
+msgstr "点击「检查更新」列出适用于当前架构的版本"
+
+msgid "Commit"
+msgstr "提交"
+
+msgid "Common prefix ends with /, e.g. https://ghfast.top/ . Leave empty for direct access."
+msgstr "常用前缀以 / 结尾，如 https://ghfast.top/ 。留空则直连。"
+
+msgid "Complete"
+msgstr "完成"
+
+msgid "Config Directory"
+msgstr "配置目录"
+
+msgid "Config File"
+msgstr "配置文件"
+
+msgid "Config directory must be a non-empty absolute path"
+msgstr "配置目录必须是非空绝对路径"
+
+msgid "Config file:"
+msgstr "配置文件："
+
+msgid "Configuration"
+msgstr "配置"
+
+msgid "Configuration File"
+msgstr "配置文件"
+
+msgid "Configuration saved"
+msgstr "配置已保存"
+
+msgid "Confirm Install"
+msgstr "确认安装"
+
+msgid "Core paths and network settings"
+msgstr "核心路径与网络设置"
+
+msgid "Cores:"
+msgstr "核心数："
+
+msgid "Crash Threshold (s)"
+msgstr "崩溃阈值（秒）"
+
+msgid "Current Installation"
+msgstr "当前安装"
+
+msgid "Current Status"
+msgstr "当前状态"
+
+msgid "Current Version"
+msgstr "当前版本信息"
+
+msgid "Custom Cron"
+msgstr "自定义 Cron"
+
+msgid "Custom Cron (optional)"
+msgstr "自定义 cron（可选）"
+
+msgid "Daily Run Time"
+msgstr "每日执行时刻"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Data Directory"
+msgstr "数据目录"
+
+msgid "Data directory must be a non-empty absolute path"
+msgstr "数据目录必须是非空绝对路径"
+
+msgid "Delay before starting after boot (only when uptime < 120s)."
+msgstr "开机后延迟启动秒数（仅在运行时间 < 120 秒时生效）。"
+
+msgid "Delayed Start (s)"
+msgstr "开机延迟启动（秒）"
+
+msgid "Detected:"
+msgstr "已检测："
+
+msgid "Directory holding config.yaml and the database."
+msgstr "存放 config.yaml 与数据库的目录。"
+
+msgid "Documentation"
+msgstr "官方文档"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Download & Update"
+msgstr "下载与更新"
+
+msgid "Download FileBrowser Core"
+msgstr "下载 FileBrowser 程序"
+
+msgid "Download URL not found"
+msgstr "未找到下载地址"
+
+msgid "Download complete"
+msgstr "下载完成"
+
+msgid "Download failed"
+msgstr "下载失败"
+
+msgid "Downloaded file is empty"
+msgstr "下载的文件为空"
+
+msgid "Downloading and installing in the background; watch the progress."
+msgstr "正在后台下载并安装，请观察进度。"
+
+msgid "Downloading…"
+msgstr "正在下载…"
+
+msgid "Effective Schedule"
+msgstr "生效计划"
+
+msgid "Effective cron: %s"
+msgstr "生效表达式：%s"
+
+msgid "Enable Auto Update"
+msgstr "启用自动更新"
+
+msgid "Enable FileBrowser"
+msgstr "启用 FileBrowser"
+
+msgid "Enable Service"
+msgstr "启用服务"
+
+msgid "Enable at boot and start immediately"
+msgstr "勾选后开机自启并立即运行"
+
+msgid "Error"
+msgstr "出错"
+
+msgid "Extract failed"
+msgstr "解压失败"
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "Failed to clear the cache."
+msgstr "清理缓存失败。"
+
+msgid "Failed to regenerate config.yaml"
+msgstr "重新生成 config.yaml 失败"
+
+msgid "Failed to save configuration, please try again."
+msgstr "保存配置失败，请重试。"
+
+msgid "Failed to start"
+msgstr "无法启动"
+
+msgid "Failed to start check"
+msgstr "无法启动检查"
+
+msgid "Failed to start install"
+msgstr "无法启动安装"
+
+msgid "Failed to start the task"
+msgstr "任务启动失败"
+
+msgid "Failed to write configuration"
+msgstr "写入配置失败"
+
+msgid "Failed to write configuration, please try again."
+msgstr "写入配置失败，请重试。"
+
+msgid "File"
+msgstr "文件"
+
+msgid "File:"
+msgstr "文件："
+
+msgid "FileBrowser Core Update"
+msgstr "FileBrowser 程序更新"
+
+msgid "FileBrowser Version"
+msgstr "FileBrowser 版本"
+
+msgid "FileBrowser core binary not found"
+msgstr "未找到 FileBrowser 程序文件"
+
+msgid "FileBrowser core downloaded successfully. Service is starting…"
+msgstr "FileBrowser 程序下载成功，服务正在启动…"
+
+msgid "Found %d version(s)"
+msgstr "找到 %d 个版本"
+
+msgid "Full path to the FileBrowser executable."
+msgstr "FileBrowser 可执行文件的完整路径。"
+
+msgid "Full path to the filebrowser binary; updates install here"
+msgstr "自定义 filebrowser 程序的完整路径；更新时安装到此位置"
+
+msgid "Generated"
+msgstr "已生成"
+
+msgid "GitHub Acceleration Mirror"
+msgstr "GitHub 加速镜像"
+
+msgid "GitHub Mirror (optional)"
+msgstr "GitHub 加速镜像（可选）"
+
+msgid "GitHub Releases"
+msgstr "GitHub 发布页"
+
+msgid "How procd restarts the service after a crash"
+msgstr "进程崩溃后 procd 如何重新拉起服务"
+
+msgid "Idle"
+msgstr "空闲"
+
+msgid "If checking upstream times out, fill in a GitHub proxy prefix."
+msgstr "若检查更新超时，可填写 GitHub 代理前缀。"
+
+msgid "If direct access times out, set a mirror prefix such as https://ghfast.top/; empty = direct"
+msgstr "直连超时可填镜像前缀，如 https://ghfast.top/；留空直连"
+
+msgid "Initial password: %s"
+msgstr "初始密码：%s"
+
+msgid "Install"
+msgstr "安装"
+
+msgid "Install FileBrowser"
+msgstr "安装 FileBrowser"
+
+msgid "Install Now"
+msgstr "立即安装"
+
+msgid "Installation complete: %s"
+msgstr "安装完成：%s"
+
+msgid "Installation failed"
+msgstr "安装失败"
+
+msgid "Installed Version"
+msgstr "已安装版本"
+
+msgid "Installed binary and download task state"
+msgstr "已安装程序与下载任务状态"
+
+msgid "Installing…"
+msgstr "正在安装…"
+
+msgid "Invalid background setting"
+msgstr "背景设置无效"
+
+msgid "Invalid theme"
+msgstr "主题无效"
+
+msgid "It uses the current release channel and mirror settings. If a newer version is found it will be downloaded and installed, and the service will be restarted."
+msgstr "将使用当前发布通道与镜像设置；若发现新版本会下载安装，随后重启服务。"
+
+msgid "Leave \"auto\" to detect automatically (current: %s)."
+msgstr "保持「自动」即自动检测（当前：%s）。"
+
+msgid "Leave \"auto\" to detect automatically."
+msgstr "保持「自动」即自动检测。"
+
+msgid "Leave blank to keep the current password"
+msgstr "留空则保持当前密码"
+
+msgid "Leave blank to keep the current password. Minimum 8 characters."
+msgstr "留空则保持当前密码；如需修改请输入至少 8 位。"
+
+msgid "Leave blank to keep the current password. Minimum 8 characters. The service restarts after saving."
+msgstr "留空则保持当前密码；如需修改请输入至少 8 位。保存后服务会重启。"
+
+msgid "Light"
+msgstr "浅色"
+
+msgid "Listen port of the FileBrowser web interface. Takes effect after saving."
+msgstr "FileBrowser 网页界面监听端口，保存后生效。"
+
+msgid "Loading…"
+msgstr "加载中…"
+
+msgid "Logs"
+msgstr "日志"
+
+msgid "LuCI App Version"
+msgstr "插件版本"
+
+msgid "LuCI Version"
+msgstr "LuCI 版本"
+
+msgid "Matches the official binary; auto detects at runtime"
+msgstr "用于匹配官方二进制；auto 自动检测"
+
+msgid "Max Retries"
+msgstr "最大重试次数"
+
+msgid "Memory"
+msgstr "内存占用"
+
+msgid "Mirror must start with http:// or https://"
+msgstr "镜像地址必须以 http:// 或 https:// 开头"
+
+msgid "Monitor the FileBrowser Quantum service and manage its runtime."
+msgstr "监控 FileBrowser Quantum 服务并管理其运行状态。"
+
+msgid "NOT RUNNING"
+msgstr "未运行"
+
+msgid "New Password"
+msgstr "新密码"
+
+msgid "No releases found"
+msgstr "未找到可用版本"
+
+msgid "No versions available, click Check Upstream."
+msgstr "没有可用版本，请点击「检查更新」。"
+
+msgid "Not generated"
+msgstr "尚未生成"
+
+msgid "Not installed"
+msgstr "未安装"
+
+msgid "Not running"
+msgstr "未运行"
+
+msgid "Not started"
+msgstr "未开始"
+
+msgid "Note: FileBrowser Quantum writes Web UI settings back to config.yaml. After changing port/source here and saving, the app rebuilds config.yaml and restarts the service. Set the admin password on the Status page."
+msgstr "说明：FileBrowser Quantum 在 Web 界面里的设置会写回 config.yaml。修改本页的端口/共享目录后保存，插件会重建 config.yaml 并重启服务。管理员密码请在「运行状态」页设置。"
+
+msgid "Note: official binaries exist only for amd64 / arm64 / armv6 / armv7 / riscv64; other architectures such as mips must provide the binary manually. No checksum files are published; integrity is checked via ELF magic and self-reported version."
+msgstr "说明：官方仅提供 amd64 / arm64 / armv6 / armv7 / riscv64 的二进制；mips 等架构需自行提供程序。下载无校验文件，插件通过 ELF 魔数与二进制自报版本确认完整性。"
+
+msgid "Nothing to save was received. Please reload the page and try again."
+msgstr "没有收到要保存的内容，请刷新页面后重试。"
+
+msgid "Numeric fields cannot be negative"
+msgstr "数值项不能为负数"
+
+msgid "OK"
+msgstr "确定"
+
+msgid "Official Website"
+msgstr "官方网站"
+
+msgid "Only applies within 120s of boot, to avoid storage not being ready"
+msgstr "仅在开机时间小于 120 秒时生效，避免存储未就绪"
+
+msgid "Open Web UI"
+msgstr "打开 Web 界面"
+
+msgid "Open the address above to manage files. The port is set on the Basic Settings page."
+msgstr "用上面的地址即可管理文件；端口可在「基本设置」页修改。"
+
+msgid "Open the address above to manage files. The port is set on the Configuration page."
+msgstr "用上面的地址即可管理文件；端口可在「配置」页修改。"
+
+msgid "Operation failed"
+msgstr "操作失败"
+
+msgid "Operation submitted; refreshing…"
+msgstr "操作已提交，正在刷新…"
+
+msgid "Output of the current download / install task"
+msgstr "当前下载 / 安装任务的输出"
+
+msgid "Password must be at least 8 characters"
+msgstr "密码至少 8 位"
+
+msgid "Paths"
+msgstr "路径"
+
+msgid "Paths & Architecture"
+msgstr "路径与架构"
+
+msgid "Please check the input and try again."
+msgstr "请检查输入后重试。"
+
+msgid "Please select a version and a file first"
+msgstr "请先选择版本与文件"
+
+msgid "Please wait for FileBrowser to start…"
+msgstr "请稍候，FileBrowser 正在启动…"
+
+msgid "Plugin Version"
+msgstr "插件版本"
+
+msgid "Port"
+msgstr "端口"
+
+msgid "Port must be a number between 1 and 65535"
+msgstr "端口必须是 1 – 65535 之间的数字"
+
+msgid "Process"
+msgstr "进程"
+
+msgid "Process Info"
+msgstr "进程信息"
+
+msgid "RUNNING"
+msgstr "运行中"
+
+msgid "Range: 1 – 365 days."
+msgstr "范围：1 – 365 天。"
+
+msgid "Ready"
+msgstr "就绪"
+
+msgid "Ready to install FileBrowser %s ?"
+msgstr "确认安装 FileBrowser %s ？"
+
+msgid "Rebuild config.yaml (keep database)"
+msgstr "重建 config.yaml（保留数据库）"
+
+msgid "Rebuild config.yaml from the settings above. The database is kept."
+msgstr "依据上面的设置重建 config.yaml，数据库会保留。"
+
+msgid "Rebuild failed"
+msgstr "重建失败"
+
+msgid "Refresh Log"
+msgstr "刷新日志"
+
+msgid "Regenerate config.yaml"
+msgstr "重新生成 config.yaml"
+
+msgid "Release Channel"
+msgstr "发布通道"
+
+msgid "Release Tag"
+msgstr "发布标签"
+
+msgid "Request failed, please try again."
+msgstr "请求失败，请重试。"
+
+msgid "Reset"
+msgstr "重置"
+
+msgid "Respawn Delay (s)"
+msgstr "重启延迟（秒）"
+
+msgid "Respawn Policy"
+msgstr "守护策略"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "Restart FileBrowser"
+msgstr "重启 FileBrowser"
+
+msgid "Retry counter resets when uptime exceeds %ss"
+msgstr "运行时间超过 %s 秒后重置重试计数"
+
+msgid "Root directory shared by FileBrowser (server.sources[].path)."
+msgstr "FileBrowser 对外共享的根目录（server.sources[].path）。"
+
+msgid "Run Auto Update Now"
+msgstr "立即执行一次自动更新"
+
+msgid "Run Now"
+msgstr "立即执行"
+
+msgid "Run Time (HH:MM)"
+msgstr "执行时刻（HH:MM）"
+
+msgid "Run the scheduled update once now"
+msgstr "立即执行一次定时更新"
+
+msgid "Running Status"
+msgstr "运行状态"
+
+msgid "Runtime Log"
+msgstr "运行日志"
+
+msgid "STARTING"
+msgstr "启动中"
+
+msgid "STOPPED"
+msgstr "已停止"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Save Failed"
+msgstr "保存失败"
+
+msgid "Save Settings"
+msgstr "保存设置"
+
+msgid "Save failed"
+msgstr "保存失败"
+
+msgid "Saved"
+msgstr "已保存"
+
+msgid "Saved. No binary at the new path yet - it will be downloaded on start or update."
+msgstr "已保存。当前二进制路径下没有程序，服务启动或更新时会自动下载。"
+
+msgid "Saved. No binary at the new path yet — it will be downloaded when the service starts."
+msgstr "已保存。新路径下暂无程序文件，服务启动时会自动下载。"
+
+msgid "Scheduled upstream update plan"
+msgstr "定时检查上游更新计划"
+
+msgid "Security"
+msgstr "安全"
+
+msgid "Service"
+msgstr "服务"
+
+msgid "Service Status"
+msgstr "服务状态"
+
+msgid "Set Admin Password"
+msgstr "设置管理员密码"
+
+msgid "Set New Password"
+msgstr "设置新密码"
+
+msgid "Set binary and config paths, service behaviour and update schedule."
+msgstr "设置程序与配置路径、服务行为及更新计划。"
+
+msgid "Sets http.port in config.yaml; applies on first generation or rebuild only"
+msgstr "写入 config.yaml 的 http.port；仅首次生成或重建配置时生效"
+
+msgid "Sets server.sources[0].path in config.yaml; must be an absolute, readable path"
+msgstr "写入 config.yaml 的 server.sources[0].path，须为绝对路径且程序可读"
+
+msgid "Settings and admin password saved. The service restarted."
+msgstr "设置与管理密码已保存，服务已重启。"
+
+msgid "Settings saved successfully."
+msgstr "设置已保存。"
+
+msgid "Settings saved, but the service failed to restart."
+msgstr "设置已保存，但服务重启失败。"
+
+msgid "Setting…"
+msgstr "正在设置…"
+
+msgid "Source Root Path"
+msgstr "共享根目录"
+
+msgid "Source root must be a non-empty absolute path"
+msgstr "共享根目录必须是非空绝对路径"
+
+msgid "Stable (recommended)"
+msgstr "稳定版（推荐）"
+
+msgid "Stable (v2.0.x)"
+msgstr "稳定版 (stable，v2.0.x)"
+
+msgid "Start & Enable"
+msgstr "启动并自启"
+
+msgid "Started"
+msgstr "已开始"
+
+msgid "Starting download…"
+msgstr "正在开始下载…"
+
+msgid "Starting…"
+msgstr "正在启动…"
+
+msgid "Status"
+msgstr "运行状态"
+
+msgid "Still starting. Check the log if this takes much longer."
+msgstr "仍在启动中，若长时间无响应请查看日志。"
+
+msgid "Stop & Disable"
+msgstr "停止并禁用"
+
+msgid "Stop after %s restart(s)"
+msgstr "重试 %s 次后停止"
+
+msgid "Stop respawning if restarts are too frequent within this window"
+msgstr "该时间窗口内频繁重启则停止拉起"
+
+msgid "Submitted"
+msgstr "已提交"
+
+msgid "Submitted; the service will restart shortly. Log in with the new password."
+msgstr "已提交，服务将在稍后重启；请用新密码登录 FileBrowser。"
+
+msgid "Success"
+msgstr "成功"
+
+msgid "Task Log"
+msgstr "本次任务日志"
+
+msgid "Temporary directory cleared."
+msgstr "临时目录已清理。"
+
+msgid "The FileBrowser executable is missing. Download it to start the service, or set a custom path on the Basic Settings page."
+msgstr "未检测到 FileBrowser 程序。可在此下载后启动服务，或到「基本设置」页自定义路径。"
+
+msgid "The FileBrowser executable is missing. Download it to start the service, or set a custom path on the Configuration page."
+msgstr "未检测到 FileBrowser 程序。可在此下载后启动服务，或到「配置」页自定义路径。"
+
+msgid "The background service did not respond. Restart rpcd (or the router) and retry."
+msgstr "后台接口无响应，请重启 rpcd（或路由器）后重试。"
+
+msgid "The binary will be replaced and the service restarted."
+msgstr "程序文件将被替换，随后服务会重启。"
+
+msgid "The password is sent over HTTPS or your trusted LAN only."
+msgstr "密码仅在 HTTPS 或可信内网中传输。"
+
+msgid "Theme"
+msgstr "主题"
+
+msgid "Theme: %s (click to switch)"
+msgstr "主题：%s（点击切换）"
+
+msgid "Theme: Auto (follow system)"
+msgstr "主题：自动（跟随系统）"
+
+msgid "These items were not saved"
+msgstr "以下项目未能写入"
+
+msgid "This only clears cached downloads and logs, it does not affect the current binary or configuration."
+msgstr "仅清空下载缓存与日志，不影响当前程序与配置。"
+
+msgid "Threads"
+msgstr "线程数"
+
+msgid "Threads:"
+msgstr "线程数："
+
+msgid "Time of day for the scheduled check (HH:MM)."
+msgstr "定时检查的执行时刻（时:分）。"
+
+msgid "Time of day used together with the interval"
+msgstr "与间隔配合使用的执行时刻"
+
+msgid "Toggle background decoration"
+msgstr "切换背景装饰"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Unknown error"
+msgstr "未知错误"
+
+msgid "Unlimited retries"
+msgstr "不限制重试次数"
+
+msgid "Unsupported format"
+msgstr "不支持的格式"
+
+msgid "Update"
+msgstr "下载更新"
+
+msgid "Update Settings"
+msgstr "更新设置"
+
+msgid "Update Source"
+msgstr "更新源"
+
+msgid "Update settings saved."
+msgstr "更新设置已保存。"
+
+msgid "Updated to %s"
+msgstr "已更新到 %s"
+
+msgid "Uptime"
+msgstr "运行时间"
+
+msgid "Uptime above 0s always resets the retry counter"
+msgstr "运行时间大于 0 秒即重置重试计数"
+
+msgid "Uptime:"
+msgstr "运行时长："
+
+msgid "Verification failed"
+msgstr "校验失败"
+
+msgid "Version"
+msgstr "版本"
+
+msgid "Version & Paths"
+msgstr "版本与路径"
+
+msgid "Version Info"
+msgstr "版本信息"
+
+msgid "Version list ready"
+msgstr "已获取版本列表"
+
+msgid "Version:"
+msgstr "版本："
+
+msgid "Wait %ss before restarting after a crash"
+msgstr "崩溃后等待 %s 秒再重启"
+
+msgid "Wait this long before respawning after a crash"
+msgstr "进程异常退出后等待多久再拉起"
+
+msgid "Web UI Port"
+msgstr "Web 端口"
+
+msgid "config.yaml and filebrowser.sqlite live here; updates do not modify it"
+msgstr "config.yaml 与 filebrowser.sqlite 均在此目录；更新不会改动它"
+
+msgid "config.yaml not found, please save the configuration first"
+msgstr "未找到 config.yaml，请先保存配置"
+
+msgid "config.yaml rebuilt from current settings; the service will restart."
+msgstr "config.yaml 已按当前配置重建，服务将重启。"
+
+msgid "config.yaml regenerated and the service restarted."
+msgstr "config.yaml 已重建，服务已重启。"
+
+msgid "d"
+msgstr "天"
+
+msgid "e.g. https://ghfast.top/"
+msgstr "例如 https://ghfast.top/"
+
+msgid "h"
+msgstr "小时"
+
+msgid "m"
+msgstr "分"
+
+msgid "missing"
+msgstr "缺失"
+
+msgid "present"
+msgstr "存在"
+
+msgid "s"
+msgstr "秒"
+
+msgid "stable = stable releases; beta = all releases"
+msgstr "stable 为稳定版，beta 包含预览版"

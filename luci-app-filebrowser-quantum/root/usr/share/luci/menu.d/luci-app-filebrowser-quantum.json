@@ -1,0 +1,53 @@
+{
+	"admin/services/filebrowser-quantum": {
+		"title": "FileBrowser Quantum",
+		"order": 55,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-filebrowser-quantum"
+			]
+		}
+	},
+	"admin/services/filebrowser-quantum/status": {
+		"title": "Status",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "filebrowserquantum/status"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-filebrowser-quantum"
+			]
+		}
+	},
+	"admin/services/filebrowser-quantum/config": {
+		"title": "Basic Settings",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "filebrowserquantum/config"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-filebrowser-quantum"
+			]
+		}
+	},
+	"admin/services/filebrowser-quantum/update": {
+		"title": "Update",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "filebrowserquantum/update"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-filebrowser-quantum"
+			]
+		}
+	}
+}

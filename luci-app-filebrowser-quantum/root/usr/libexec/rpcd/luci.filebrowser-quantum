@@ -1,0 +1,711 @@
+#!/usr/bin/ucode
+'use strict';
+import { readfile, stat, open, popen, stdin } from 'fs';
+
+const DIR = '/tmp/filebrowser-quantum-update';
+const SCRIPT = '/usr/libexec/filebrowser-quantum-update.sh';
+const ALOG = DIR + '/autoupdate.log';
+const SLOG = DIR + '/filebrowser-start.log';
+const INIT = '/etc/init.d/filebrowser-quantum';
+
+const SETTINGS = {
+	enabled: '0',
+	port: '8080',
+	binpath: '/usr/bin/filebrowser',
+	configdir: '/etc/filebrowser',
+	source_path: '/mnt',
+	arch: 'auto',
+	release_type: 'stable',
+	respawn_threshold: '3600',
+	respawn_timeout: '30',
+	respawn_retry: '5',
+	delay: '60',
+	auto_update: '0',
+	update_interval: '7',
+	update_time: '03:00',
+	update_cron: '',
+	github_mirror: '',
+	installed_version: '',
+	installed_version_path: '',
+	theme: 'auto',
+	bg: '1',
+	default_password: 'admin888'
+};
+
+// 这些键变化后需要重写 crontab
+const CRON_KEYS = ['auto_update', 'update_interval', 'update_time', 'update_cron'];
+// 这些键变化后需要重启服务
+const RESTART_KEYS = [
+	'enabled', 'port', 'binpath', 'configdir', 'source_path',
+	'respawn_threshold', 'respawn_timeout', 'respawn_retry', 'delay'
+];
+// 变化后需要重建 config.yaml
+const CONFIG_KEYS = ['port', 'configdir', 'source_path'];
+
+function arrHas(arr, v) {
+	for (let i = 0; i < length(arr); i++)
+		if (arr[i] === v) return true;
+	return false;
+}
+
+function sys(c) {
+	let p = popen(c, 'r');
+	if (!p) return -1;
+	p.read('all');
+	return p.close();
+}
+
+function exec(c) {
+	let p = popen(c, 'r');
+	let o = p ? p.read('all') : '';
+	if (p) p.close();
+	return trim(o ?? '');
+}
+
+function read(p) { return readfile(p) ?? ''; }
+function exists(p) { return stat(p) != null; }
+function uf(n) { return `${DIR}/${n}`; }
+
+/* ------------------------------------------------------------------ *
+ *  Shell / 路径 / 二进制信息
+ * ------------------------------------------------------------------ */
+
+// 单引号包裹，内部单引号用 '\'' 断开，避免任何特殊字符被 shell 解释
+function shellQuote(s) {
+	let v = `${s}`;
+	if (length(v) == 0) return "''";
+	return "'" + join("'\\''", split(v, "'")) + "'";
+}
+
+function fbBasename(p) {
+	let s = `${p}`;
+	let i = rindex(s, '/');
+	return i >= 0 ? substr(s, i + 1) : s;
+}
+
+// 解析 `filebrowser version` 输出里的版本号与 Commit
+function getFBInfo(bin) {
+	let info = {};
+	if (!length(bin) || !exists(bin)) return info;
+
+	let out = exec(`${shellQuote(bin)} version 2>/dev/null`);
+	if (!length(out)) out = exec(`${shellQuote(bin)} --version 2>/dev/null`);
+
+	let arr = split(out, '\n');
+	for (let i = 0; i < length(arr); i++) {
+		let m = match(arr[i], /[Vv]ersion[ \t]*:?[ \t]*v?([0-9][0-9A-Za-z.+_-]*)/);
+		if (m && !info.version) info.version = m[1];
+		let c = match(arr[i], /[Cc]ommit[ \t]*:?[ \t]*([0-9a-fA-F]{6,40})/);
+		if (c && !info.commit) info.commit = c[1];
+	}
+	return info;
+}
+
+/* ------------------------------------------------------------------ *
+ *  UCI 读写
+ *
+ *  1) 只用 `uci` 命令行，不 import ucode 的 uci 模块 —— 缺 ucode-mod-uci
+ *     时 import 会让整个插件加载失败，所有 RPC 一起挂掉；
+ *  2) 不认 shell 退出码，写完一律 `uci show` 回读逐项比对；
+ *  3) section 名做宽松匹配（兼容旧版匿名 section / 自定义名字）。
+ * ------------------------------------------------------------------ */
+
+const CFG = 'filebrowser_quantum';
+const SEC = 'filebrowser';
+const CFG_PATH = '/etc/config/' + CFG;
+// rpcd 的环境变量因固件而异，给 uci 显式指定 PATH，避免找不到 /sbin/uci
+const UCI = 'PATH=/usr/sbin:/usr/bin:/sbin:/bin uci';
+
+let _uciCache = null;
+
+function uciInvalidate() { _uciCache = null; }
+
+// uci show 会把值里的单引号写成 '\''，这里还原
+function uciUnquote(v) {
+	if (index(v, "'\\''") < 0) return v;
+	return join("'", split(v, "'\\''"));
+}
+
+function uciDump() {
+	let out = {};
+	let raw = exec(`${UCI} -q show ${CFG} 2>/dev/null`);
+	let arr = split(raw, '\n');
+	for (let i = 0; i < length(arr); i++) {
+		// section 名不限（含 @filebrowser[0] 这类匿名写法）
+		let m = match(trim(arr[i]),
+			/^filebrowser_quantum\.[^.=]+\.([A-Za-z0-9_]+)='(.*)'$/);
+		if (m) out[m[1]] = uciUnquote(m[2]);
+	}
+	return out;
+}
+
+function uciAll() {
+	if (_uciCache === null) _uciCache = uciDump();
+	return _uciCache;
+}
+
+// UCI 文件里的字符串转义：单引号包起来，内部的 ' 写成 '\''
+function uciQuote(v) {
+	let s = `${v}`;
+	return "'" + join("'\\''", split(s, "'")) + "'";
+}
+
+// 配置文件被删/安装不完整时，uci set 会直接失败（文件不存在），
+// 这里按内置默认值补一份，保证任何情况下都能保存。
+function writeDefaultConfig() {
+	let lines = [`config filebrowser '${SEC}'`];
+	for (let k in SETTINGS)
+		push(lines, `\toption ${k} ${uciQuote(SETTINGS[k])}`);
+	let f = open(CFG_PATH, 'w');
+	if (f) {
+		f.write(join('\n', lines) + '\n');
+		f.close();
+	}
+	return exists(CFG_PATH);
+}
+
+// 确保配置文件与命名 section 存在；旧配置是别的 section 名时，把值搬过来
+function uciEnsure() {
+	if (!exists(CFG_PATH)) writeDefaultConfig();
+	if (length(exec(`${UCI} -q get ${CFG}.${SEC} 2>/dev/null`)) > 0) return true;
+
+	let old = uciDump();
+	let cmds = [`${UCI} -q set ${CFG}.${SEC}=filebrowser`];
+	for (let k in old) {
+		if (!match(k, /^[a-z0-9_]+$/)) continue;
+		push(cmds, `${UCI} -q set ${CFG}.${SEC}.${k}=${shellQuote(old[k])}`);
+	}
+	push(cmds, `${UCI} -q commit ${CFG}`);
+	exec(`${join('; ', cmds)} 2>/dev/null`);
+	uciInvalidate();
+	return true;
+}
+
+// 缺失值：ucode 里缺失键是 null；兼容测试垫片可能出现的 undefined
+function isMissing(v) { return v === null || type(v) === 'undefined'; }
+
+/* 批量写入并回读；返回仍然与期望不符的键（空数组 = 全部落盘） */
+function uciWrite(map) {
+	let cmds = [];
+	for (let k in map) {
+		if (k === 'installed_version' || k === 'installed_version_path') continue;
+		if (!match(k, /^[a-z0-9_]+$/)) continue;
+		push(cmds, `${UCI} -q set ${CFG}.${SEC}.${k}=${shellQuote(`${map[k]}`)}`);
+	}
+	if (length(cmds) == 0) return [];
+
+	push(cmds, `${UCI} -q commit ${CFG}`);
+	exec(`${join('; ', cmds)} 2>/dev/null`);
+	uciInvalidate();
+
+	let now = uciAll(), failed = [];
+	for (let k in map) {
+		if (k === 'installed_version' || k === 'installed_version_path') continue;
+		let cur = now[k];
+		// 选项被清空时 uci 可能直接删掉它，缺失等价于空串
+		if (isMissing(cur)) cur = '';
+		if (`${cur}` !== `${map[k]}`) push(failed, k);
+	}
+	return failed;
+}
+
+function writeUciOption(key, value) {
+	let m = {};
+	m[key] = value;
+	return length(uciWrite(m)) == 0;
+}
+
+function ucv(k) { return uciAll()[k] ?? ''; }
+
+function readUciOption(key, fallback) {
+	let v = uciAll()[key];
+	return (isMissing(v) || v === '') ? fallback : v;
+}
+
+
+function getLuciVersion() {
+	if (exec('command -v apk')) {
+		return exec("apk info luci-app-filebrowser-quantum 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -1");
+	}
+	return exec("opkg info luci-app-filebrowser-quantum 2>/dev/null | grep '^Version:' | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -1");
+}
+
+// 彻底重定向 stdin/stdout/stderr，让 popen 立刻 EOF 返回，
+// 不再等待后台子进程 —— 这是「保存成功却报错」的另一个根源。
+function detach(command) {
+	sys(`( ${command} ) >/dev/null 2>&1 </dev/null &`);
+	return true;
+}
+
+function scheduleServiceAction(action) {
+	// 延迟到当前 RPC 返回后执行，避免 stop 杀掉正在响应的 rpcd 子进程
+	let cmds = {
+		start: `/etc/init.d/filebrowser-quantum start`,
+		stop: `/etc/init.d/filebrowser-quantum stop`,
+		restart: `/etc/init.d/filebrowser-quantum restart`,
+		reload: `/etc/init.d/filebrowser-quantum reload`
+	};
+	let c = cmds[action];
+	if (!c) return false;
+	return detach(`sleep 1; ${c}`);
+}
+
+function scheduleShellCommand(command) {
+	return detach(`sleep 1; ${command}`);
+}
+
+function updateBusy() {
+	return exists(`${DIR}/.lock`);
+}
+
+function getTaskStatus(opts) {
+	let statusFile = opts && opts.statusFile ? opts.statusFile : 'status';
+	let logFile = opts && opts.logFile ? opts.logFile : 'log';
+	let raw = trim(read(uf(statusFile)));
+	let state = 'idle', version = '', count = 0;
+	if (index(raw, 'ready:') === 0) { state = 'ready'; count = int(substr(raw, 6)) || 0; }
+	else if (index(raw, 'checking') === 0) state = 'checking';
+	else if (index(raw, 'downloading:') === 0) { state = 'downloading'; version = substr(raw, 12); }
+	else if (index(raw, 'installing:') === 0) { state = 'installing'; version = substr(raw, 11); }
+	else if (index(raw, 'uptodate:') === 0) { state = 'uptodate'; version = substr(raw, 9); }
+	else if (index(raw, 'done:') === 0) { state = 'done'; version = substr(raw, 5); }
+	else if (index(raw, 'error:') === 0) { state = 'error'; version = substr(raw, 6); }
+
+	let progress = 0;
+	if (exists(uf('progress'))) progress = int(trim(read(uf('progress')))) || 0;
+
+	return {
+		state: state,
+		version: version,
+		count: count,
+		progress: progress,
+		busy: (state === 'checking' || state === 'downloading' || state === 'installing'),
+		log: exists(uf(logFile)) ? read(uf(logFile)) : '',
+		releases: exists(uf('releases.json')) ? read(uf('releases.json')) : ''
+	};
+}
+
+// 后台启动任务：优先用 setsid（脱离 rpcd 的进程组），
+// 某些精简固件没有 setsid 时退化为普通后台进程，不能因此让任务根本没启动。
+function spawnTask(cmd) {
+	let has = length(exec('command -v setsid 2>/dev/null')) > 0;
+	let full = has ? `setsid ${cmd}` : cmd;
+	sys(`( ${full} ) >/dev/null 2>&1 </dev/null &`);
+	return true;
+}
+
+// keepReleases: 下载任务要复用 check 阶段写下的 releases.json，
+// 启动时把它删掉会让 do_download 找不到 URL（报 url_not_found）。
+function runTask(initialState, shellCmd, keepReleases) {
+	if (updateBusy()) return { result: 'error', msg: 'busy' };
+	let extra = keepReleases ? '' : ` '${uf("releases.json")}'`;
+	sys(`mkdir -p '${DIR}' && rm -f '${uf("status")}' '${uf("log")}' '${uf("progress")}'${extra}`);
+	let f = open(uf('status'), 'w');
+	if (f) { f.write(initialState); f.close(); }
+	spawnTask(shellCmd);
+	return { result: 'ok' };
+}
+
+function parseStatFields(raw) {
+	let rp = rindex(raw, ')');
+	if (rp < 0 || rp >= length(raw) - 1) return [];
+	let tail = trim(substr(raw, rp + 1));
+	let parts = [], arr = split(tail, ' ');
+	for (let i = 0; i < length(arr); i++) {
+		let t = trim(arr[i]);
+		if (length(t) > 0) push(parts, t);
+	}
+	return parts;
+}
+
+function readProcKey(path, key) {
+	let raw = read(path), arr = split(raw, '\n');
+	for (let i = 0; i < length(arr); i++) {
+		if (index(arr[i], key) === 0) {
+			let parts = [], flds = split(trim(arr[i]), ' ');
+			for (let j = 0; j < length(flds); j++) {
+				let t = trim(flds[j]);
+				if (length(t) > 0) push(parts, t);
+			}
+			return int(parts[1]) || 0;
+		}
+	}
+	return 0;
+}
+
+function readTotalTicks() {
+	let line = exec('head -1 /proc/stat');
+	let total = 0, first = true, arr = split(trim(line), ' ');
+	for (let i = 0; i < length(arr); i++) {
+		if (!length(arr[i])) continue;
+		if (first) { first = false; continue; }
+		total += int(arr[i]) || 0;
+	}
+	return total;
+}
+
+const api = {
+	toggle_service: (a) => {
+		let action = a.action || '';
+		if (action !== 'enable' && action !== 'disable' && action !== 'restart') {
+			return { result: 'error', msg: 'unknown_action' };
+		}
+		if (action === 'enable' || action === 'disable') {
+			let value = action === 'enable' ? '1' : '0';
+			uciEnsure();
+			if (!writeUciOption('enabled', value)) {
+				return { result: 'error', msg: 'uci_write_failed' };
+			}
+		}
+		if (action === 'disable') {
+			if (!scheduleServiceAction('stop')) return { result: 'error', msg: 'service_action_failed' };
+		} else if (action === 'enable') {
+			if (!scheduleServiceAction('start')) return { result: 'error', msg: 'service_action_failed' };
+		} else {
+			if (readUciOption('enabled', '0') !== '1') return { result: 'error', msg: 'service_disabled' };
+			if (!scheduleServiceAction('restart')) return { result: 'error', msg: 'service_action_failed' };
+		}
+		return { result: 'ok' };
+	},
+
+	get_status: () => {
+		let bin = ucv('binpath');
+		let name = fbBasename(bin) || 'filebrowser';
+		return {
+			running: length(exec(`pidof ${shellQuote(name)} 2>/dev/null`)) > 0,
+			binary_missing: !exists(bin)
+		};
+	},
+
+	get_arch: () => ({ arch: exec(`${shellQuote(SCRIPT)} detect_arch 2>/dev/null`) }),
+
+	get_theme: () => {
+		uciEnsure();
+		let t = readUciOption('theme', SETTINGS.theme);
+		return { theme: t === 'light' || t === 'dark' ? t : 'auto' };
+	},
+
+	set_theme: (a) => {
+		let t = (a && a.theme) || '';
+		if (t !== 'auto' && t !== 'light' && t !== 'dark') {
+			return { result: 'error', msg: 'invalid_theme' };
+		}
+		uciEnsure();
+		if (!writeUciOption('theme', t)) return { result: 'error', msg: 'uci_write_failed' };
+		return { result: 'ok' };
+	},
+
+	get_bg: () => {
+		uciEnsure();
+		let v = readUciOption('bg', SETTINGS.bg);
+		return { bg: v === '0' ? '0' : '1' };
+	},
+
+	set_bg: (a) => {
+		let v = (a && a.bg) || '';
+		if (v !== '0' && v !== '1') return { result: 'error', msg: 'invalid_bg' };
+		uciEnsure();
+		if (!writeUciOption('bg', v)) return { result: 'error', msg: 'uci_write_failed' };
+		return { result: 'ok' };
+	},
+
+	get_system_info: () => {
+		let bin = ucv('binpath');
+		let configdir = ucv('configdir');
+		let releaseTag = ucv('installed_version') || '';
+		let info = getFBInfo(bin);
+		let ver = info.version || releaseTag;
+		return {
+			version: ver,
+			release_tag: releaseTag,
+			luci_version: getLuciVersion() || 'Unknown',
+			commit: info.commit || '',
+			arch: exec(`${shellQuote(SCRIPT)} detect_arch 2>/dev/null`),
+			binpath: bin,
+			configdir: configdir,
+			config_file_exists: exists(configdir + '/config.yaml')
+		};
+	},
+
+	get_settings: () => {
+		uciEnsure();
+		let cur = uciAll(), r = {};
+		for (let k in SETTINGS)
+			r[k] = isMissing(cur[k]) ? SETTINGS[k] : cur[k];
+		return r;
+	},
+
+	save_settings: (a) => {
+		a = a || {};
+		let v = {};
+		for (let k in SETTINGS) {
+			if (k === 'installed_version' || k === 'installed_version_path') continue;
+			// 初始密码是只读提示项，不允许前端写回 UCI
+			if (k === 'default_password') continue;
+			if (isMissing(a[k])) continue;
+			v[k] = trim(`${a[k]}`);
+		}
+
+		// 一个可写字段都没收到：说明参数没解析出来（例如 rpcd 未写 stdin）。
+		// 必须显式报错，否则前端会以为保存成功。
+		if (length(v) === 0) return { result: 'error', msg: 'no_data' };
+
+		// 路径类必须是非空绝对路径（ucode 的 for-in 遍历数组得到的是下标，必须用索引循环）
+		const PATHS = ['binpath', 'configdir', 'source_path'];
+		for (let i = 0; i < length(PATHS); i++) {
+			let k = PATHS[i];
+			if (isMissing(v[k])) continue;
+			if (!length(v[k]) || substr(v[k], 0, 1) !== '/')
+				return { result: 'error', msg: `${k}_invalid` };
+		}
+
+		if (!isMissing(v.port)) {
+			let p = int(v.port);
+			if (!p || p < 1 || p > 65535) return { result: 'error', msg: 'port_invalid' };
+			v.port = `${p}`;
+		}
+
+		if (!isMissing(v.respawn_threshold) && int(v.respawn_threshold) < 0)
+			return { result: 'error', msg: 'invalid_number' };
+		if (!isMissing(v.respawn_timeout) && int(v.respawn_timeout) < 0)
+			return { result: 'error', msg: 'invalid_number' };
+		if (!isMissing(v.respawn_retry) && int(v.respawn_retry) < 0)
+			return { result: 'error', msg: 'invalid_number' };
+
+		if (!isMissing(v.github_mirror) && length(v.github_mirror) > 0 &&
+		    substr(v.github_mirror, 0, 4) !== 'http')
+			return { result: 'error', msg: 'mirror_invalid' };
+
+		let needRestart = false, needCron = false, needConfig = false;
+		for (let i = 0; i < length(RESTART_KEYS); i++) {
+			let k = RESTART_KEYS[i];
+			if (isMissing(v[k])) continue;
+			if (v[k] !== readUciOption(k, SETTINGS[k] || '')) needRestart = true;
+		}
+		for (let i = 0; i < length(CRON_KEYS); i++) {
+			let k = CRON_KEYS[i];
+			if (isMissing(v[k])) continue;
+			if (v[k] !== readUciOption(k, SETTINGS[k] || '')) needCron = true;
+		}
+		for (let i = 0; i < length(CONFIG_KEYS); i++) {
+			let k = CONFIG_KEYS[i];
+			if (isMissing(v[k])) continue;
+			if (v[k] !== readUciOption(k, SETTINGS[k] || '')) needConfig = true;
+		}
+
+		uciEnsure();
+		let failed = uciWrite(v);
+		if (length(failed) > 0)
+			return { result: 'error', msg: 'uci_write_failed', failed: join(',', failed) };
+
+		// 配置模板变化：重建 config.yaml（数据库与用户数据保留）
+		if (needConfig) sys(`${shellQuote(INIT)} genconfig >/dev/null 2>&1`);
+
+		if (needRestart) {
+			if (!scheduleServiceAction('restart'))
+				return { result: 'error', msg: 'service_action_failed' };
+		} else if (needCron) {
+			scheduleServiceAction('reload');
+		}
+
+		if (!isMissing(v.binpath) && !exists(v.binpath))
+			return { result: 'ok', warn: 'binary_missing' };
+		return { result: 'ok' };
+	},
+
+	// 兜底路径用：前端已经把值写进 UCI（走 rpcd 原生 uci 接口），
+	// 这里只负责按变更项做副作用（重建 config.yaml / 重启服务 / 同步 cron）。
+	apply_runtime: (a) => {
+		let list = split((a && a.changed) || '', ',');
+		let needRestart = false, needCron = false, needConfig = false;
+		for (let i = 0; i < length(list); i++) {
+			let k = trim(list[i]);
+			if (length(k) == 0) continue;
+			if (arrHas(CONFIG_KEYS, k)) needConfig = true;
+			if (arrHas(RESTART_KEYS, k)) needRestart = true;
+			if (arrHas(CRON_KEYS, k)) needCron = true;
+		}
+		uciInvalidate();
+		if (needConfig) sys(`${shellQuote(INIT)} genconfig >/dev/null 2>&1`);
+		if (needRestart) scheduleServiceAction('restart');
+		else if (needCron) scheduleServiceAction('reload');
+		return { result: 'ok' };
+	},
+
+	regenerate_config: () => {
+		sys(`${shellQuote(INIT)} genconfig >/dev/null 2>&1`);
+		let cfgdir = readUciOption('configdir', SETTINGS.configdir);
+		if (!exists(cfgdir + '/config.yaml')) return { result: 'error', msg: 'regen_failed' };
+		scheduleServiceAction('restart');
+		return { result: 'ok' };
+	},
+
+	// 设置管理员密码（≥8 位）：停服务 -> CLI 改密码 -> 启服务。
+	// 密码经 stdin 传入，避免出现在命令行/进程列表。
+	set_admin_password: (a) => {
+		let pass = (a && a.password) || '';
+		if (length(pass) < 8) return { result: false, msg: 'too_short' };
+		let bin = ucv('binpath'), cfg = ucv('configdir') + '/config.yaml';
+		if (!exists(bin)) return { result: false, msg: 'no_binary' };
+		if (!exists(cfg)) return { result: false, msg: 'no_config' };
+		let qbin = shellQuote(bin), qcfg = shellQuote(cfg);
+		// v2.0+：--password 后不跟值时从 stdin 读取，再以 -c 指定配置文件
+		let cmd = `/etc/init.d/filebrowser-quantum stop >/dev/null 2>&1; sleep 1; ` +
+			`printf '%s' ${shellQuote(pass)} | ${qbin} user set admin --password -c ${qcfg} >/dev/null 2>&1; ` +
+			`/etc/init.d/filebrowser-quantum start >/dev/null 2>&1`;
+		return { result: scheduleShellCommand(cmd) };
+	},
+
+	get_process_stats: () => {
+		let pid = 0;
+		let pname = fbBasename(ucv('binpath')) || 'filebrowser';
+		let pids = split(trim(exec(`pidof ${shellQuote(pname)} 2>/dev/null`)), ' ');
+		for (let i = 0; i < length(pids); i++) {
+			pid = int(trim(pids[i])) || 0;
+			if (pid) break;
+		}
+		if (!pid || !exists(`/proc/${pid}`)) {
+			return { pid: null, proc_ticks: 0, total_ticks: 0, cores: 1, mem_rss: 0, mem_percent: 0, uptime_seconds: 0, threads: 0, nice: 0 };
+		}
+		let flds = parseStatFields(read(`/proc/${pid}/stat`));
+		let utime = int(flds[11]) || 0;
+		let stime = int(flds[12]) || 0;
+		let nice = int(flds[16]) || 0;
+		let threads = int(flds[17]) || 0;
+		let starttime = int(flds[19]) || 0;
+		let totalTicks = readTotalTicks();
+		let cores = int(exec("grep -c '^processor' /proc/cpuinfo 2>/dev/null")) || 1;
+		let memRss = readProcKey(`/proc/${pid}/status`, 'VmRSS:');
+		let memTotal = readProcKey('/proc/meminfo', 'MemTotal:');
+		let memPct = memTotal > 0 ? int(memRss * 10000 / memTotal + 0.5) / 100 : 0;
+		let btime = 0, stats = split(read('/proc/stat'), '\n');
+		for (let i = 0; i < length(stats); i++) {
+			if (index(stats[i], 'btime') === 0) {
+				let parts = [], flds = split(trim(stats[i]), ' ');
+				for (let j = 0; j < length(flds); j++) {
+					let t = trim(flds[j]);
+					if (length(t) > 0) push(parts, t);
+				}
+				btime = int(parts[1]) || 0;
+				break;
+			}
+		}
+		let hz = 100;
+		let startEpoch = btime + int(starttime / hz);
+		let nowEpoch = int(exec('date +%s')) || 0;
+		let uptimeSec = nowEpoch > startEpoch ? nowEpoch - startEpoch : 0;
+		return {
+			pid: int(pid),
+			proc_ticks: utime + stime,
+			total_ticks: totalTicks,
+			cores: cores,
+			mem_rss: memRss,
+			mem_percent: memPct,
+			uptime_seconds: uptimeSec,
+			threads: threads,
+			nice: nice
+		};
+	},
+
+	clean_update: () => {
+		sys(`mkdir -p '${DIR}' && { ` +
+			`[ -f '${SLOG}' ] && mv -f '${SLOG}' '${DIR}/.log.keep'; ` +
+			`rm -rf '${DIR}'/* '${DIR}'/.run_* '${DIR}'/.lock '${DIR}'/extract; ` +
+			`[ -f '${DIR}/.log.keep' ] && mv -f '${DIR}/.log.keep' '${SLOG}'; ` +
+			`} >/dev/null 2>&1`);
+		let f = open(SLOG, 'w');
+		if (f) f.close();
+		return { result: 'ok' };
+	},
+
+	run_auto_update: () => {
+		if (updateBusy()) return { result: 'error', msg: 'busy' };
+		sys(`mkdir -p '${DIR}' && rm -f '${uf("autostatus")}' '${uf("progress")}'`);
+		let f = open(uf('autostatus'), 'w');
+		if (f) { f.write('checking'); f.close(); }
+		spawnTask(`'${SCRIPT}' auto manual`);
+		return { result: 'ok' };
+	},
+
+	get_auto_run_status: () => {
+		let r = getTaskStatus({ statusFile: 'autostatus', logFile: 'autoupdate.log' });
+		return r;
+	},
+
+	get_upstream_version: (a) => runTask(
+		'checking',
+		`${shellQuote(SCRIPT)} check ${shellQuote(a.release_type || ucv('release_type'))} ${shellQuote(a.arch || ucv('arch'))}`
+	),
+
+	do_update: (a) => (a.tag && a.filename)
+		? runTask('downloading', `${shellQuote(SCRIPT)} download ${shellQuote(a.tag)} ${shellQuote(a.filename)} ${shellQuote(ucv('binpath'))}`, true)
+		: { result: 'error', msg: 'invalid_request' },
+
+	get_update_status: () => getTaskStatus({}),
+
+	get_auto_update_log: (a) => {
+		let logfile = (a && a.type === 'run') ? SLOG : ALOG;
+		return { log: exists(logfile) ? read(logfile) : '' };
+	}
+};
+
+const SIGS = {
+	get_status: {},
+	get_arch: {},
+	get_theme: {},
+	set_theme: { theme: 'String' },
+	get_bg: {},
+	set_bg: { bg: 'String' },
+	get_system_info: {},
+	get_settings: {},
+	get_process_stats: {},
+	regenerate_config: {},
+	set_admin_password: { password: 'String' },
+	get_update_status: {},
+	get_auto_run_status: {},
+	get_auto_update_log: { type: 'String' },
+	run_auto_update: {},
+	clean_update: {},
+	save_settings: {},
+	apply_runtime: { changed: 'String' },
+	toggle_service: { action: 'String' },
+	get_upstream_version: { release_type: 'String', arch: 'String' },
+	do_update: { tag: 'String', filename: 'String' }
+};
+for (let k in SETTINGS) SIGS.save_settings[k] = 'String';
+
+if (ARGV[0] === 'list') {
+	print(sprintf('%J\n', SIGS));
+} else if (ARGV[0] === 'call') {
+	let fn = api[ARGV[1]];
+	if (!fn) {
+		print('{"error":"Unknown method"}\n');
+	} else {
+		// rpcd 对无参方法可能不写入 stdin；空内容会让 json() 抛异常，
+		// 必须兜住，否则整个方法调用直接失败（页面读到空配置、检查更新无响应）。
+		let input = {};
+		try {
+			// rpcd 把参数以 JSON 写在 stdin 上。这里必须用 fs.stdin 句柄读：
+			// ucode 的 readfile() 只吃普通文件，对管道/字符设备返回 null，
+			// 会导致所有带参数的方法拿到空对象（保存“成功”但什么都没写）。
+			let raw = '';
+			try { raw = stdin.read('all') ?? ''; } catch (e) { raw = ''; }
+			// 兜底：stdin 被 dup 成普通文件时（部分固件的调试/包装脚本）
+			if (!length(trim(raw))) raw = read('/dev/stdin');
+			if (!length(trim(raw))) raw = read('/proc/self/fd/0');
+			if (length(trim(raw)) > 0) {
+				let parsed = json(raw);
+				if (type(parsed) === 'object') input = parsed;
+			}
+		} catch (e) {
+			input = {};
+		}
+		try {
+			print(sprintf('%J\n', fn(input)));
+		} catch (e) {
+			print(sprintf('{"error":"%s"}\n', e));
+		}
+	}
+} else {
+	exit(1);
+}
