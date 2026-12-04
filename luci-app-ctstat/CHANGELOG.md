@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.5-r1 — lower history-page ubus load to protect the rpcd session
+- On plugin-heavy builds the `session.access` ACL reply is very large (tens of KB). The
+  history page used to fire several `get_stats` RPCs in parallel, each up to ~980 KB, so
+  rpcd had to serve several near-limit payloads while carrying big ACL checks at the same
+  time. This was observed to disrupt the ubus session and drop the LuCI login as soon as
+  the history view was opened (SSH/dropbear stays up because it does not use ubus sessions).
+- `HIST_MAX_BYTES` in the rpcd plugin lowered from 980000 to 240000, far below the ubus
+  reply cap.
+- Front-end `HISTORY_PAGE_SIZE` 800 -> 150 and `HISTORY_MAX_BUCKETS` 1600 -> 600: more
+  round trips, but every reply is small.
+- History tiers now load **serially** instead of `Promise.all`; only one history RPC is in
+  flight at a time.
+- No functional change to the three blocks, sorting, 50-row cap or phone layout.
+
 ## 1.6.4-r1 — phone stacking no longer uses grid at all
 - **Root cause of the persistent two-column layout found**: a theme/ambient stylesheet was
   overriding the `grid-template-columns` of the three history blocks, producing a 2-column

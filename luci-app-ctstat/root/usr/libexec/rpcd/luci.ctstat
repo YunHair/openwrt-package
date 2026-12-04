@@ -9,7 +9,7 @@
 OUT_DIR="${CT_OUT_DIR:-/var/run/ctstat}"
 AGG_FILE="$OUT_DIR/classes.json"
 AGG_MAX_AGE=10          # seconds; at least two daemon intervals + 5 s are always allowed
-HIST_MAX_BYTES=980000   # never more than this many bytes (rpcd/ubus reply limit is 1 MB)
+HIST_MAX_BYTES=240000   # cap reply well below the ubus limit; large ACLs + concurrent calls can break rpcd sessions on plugin-heavy builds
 HIST_MAX=800            # never return more buckets than this (744 hourly buckets = 31 days)
 
 

@@ -985,8 +985,12 @@ return view.extend({
             var TIER_ORDER = [ '5m', '1h', '1d' ];   // finest first
             // get_stats caps each reply at 800 buckets / about 1 MB. Page through older
             // buckets so long-history views and comparisons are not silently truncated.
-            var HISTORY_PAGE_SIZE = 800;
-            var HISTORY_MAX_BUCKETS = 1600; // enough for the longest range plus its comparison
+            // Keep RPC replies small. A full 800-bucket page can approach the ubus reply
+            // limit; combined with the very large session ACL on plugin-heavy builds this
+            // has been observed to disrupt the rpcd session and drop the login. Smaller
+            // pages cost an extra round trip but keep every reply far from the limit.
+            var HISTORY_PAGE_SIZE = 150;
+            var HISTORY_MAX_BUCKETS = 600; // enough for the longest range plus its comparison
             var loadSequence = 0;
             var st = { dim: 'a', dir: 'both', range: '24h', data: {}, cmp: false, hidden: {} };
             var historyPinned = null;
@@ -2206,19 +2210,28 @@ return view.extend({
                 if (st.cmp) tiers = tiers.concat(TIER_ORDER.slice(TIER_ORDER.indexOf(tier) + 1));
                 v.loadedAt = Date.now();
                 if (!st.err) st.err = {};
-                return Promise.all(tiers.map(function(t) {
-                    return loadTier(t, dim).then(function(buckets) {
-                        // Ignore a slower response for a previous dimension / view load.
-                        if (seq !== loadSequence || dim !== st.dim) return;
-                        st.data[t] = buckets;
-                        st.err[t] = false;
-                    }).catch(function() {
-                        if (seq !== loadSequence || dim !== st.dim) return;
-                        // Retain existing data and expose a visible error instead of silently
-                        // replacing a comparison with stale or incomplete history.
-                        st.err[t] = true;
+                // Load tiers one at a time. Firing several history RPCs in parallel makes
+                // rpcd answer several large payloads at once; on plugin-heavy builds with a
+                // huge session ACL that has been observed to disrupt the ubus session and
+                // drop the LuCI login. Serial loading costs a little more wall time but
+                // keeps only one request in flight.
+                var chain = Promise.resolve();
+                tiers.forEach(function(t) {
+                    chain = chain.then(function() {
+                        return loadTier(t, dim).then(function(buckets) {
+                            // Ignore a slower response for a previous dimension / view load.
+                            if (seq !== loadSequence || dim !== st.dim) return;
+                            st.data[t] = buckets;
+                            st.err[t] = false;
+                        }).catch(function() {
+                            if (seq !== loadSequence || dim !== st.dim) return;
+                            // Retain existing data and expose a visible error instead of silently
+                            // replacing a comparison with stale or incomplete history.
+                            st.err[t] = true;
+                        });
                     });
-                })).then(function() {
+                });
+                return chain.then(function() {
                     if (seq === loadSequence) {
                         v.loading = false;
                         if (dim === st.dim) render();
