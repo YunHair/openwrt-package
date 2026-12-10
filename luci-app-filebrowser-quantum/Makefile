@@ -5,8 +5,8 @@ LUCI_DEPENDS:=+luci-base +curl +ca-certificates +ucode +ucode-mod-fs
 LUCI_PKGARCH:=all
 
 PKG_NAME:=luci-app-filebrowser-quantum
-PKG_VERSION:=1.1
-PKG_RELEASE:=2
+PKG_VERSION:=1.1.1
+PKG_RELEASE:=1
 PKG_PO_VERSION:=$(PKG_VERSION)
 
 LUCI_MINIFY_JS:=0
@@ -28,8 +28,8 @@ define Package/$(PKG_NAME)/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 INITD=/etc/init.d
-MARKER=/tmp/fbq-luci-app-upgrade
-UPGRADE_MARKER=/tmp/fbq-luci-app-upgrade-flag
+INIT=$${INITD}/filebrowser-quantum
+RC_FLAG=/tmp/fbq-rc-was-enabled
 
 # 老版本配置迁移占位：当前版本为首个公开发布，无需迁移历史配置。
 # 若 config 文件缺失则初始化一个最小可用配置。
@@ -62,11 +62,24 @@ config filebrowser 'filebrowser'
 EOF
 fi
 
-if [ "$${PKG_UPGRADE}" = "1" ] || [ -e "$${UPGRADE_MARKER}" ]; then
-	rm -f "$${UPGRADE_MARKER}"
+# 开机自启（rc.d 链接）必须在升级后原样保留：
+# prerm 在升级时会把升级前的自启状态写入 RC_FLAG，这里据此恢复。
+# 绝不能像旧版那样「升级时跳过 enable」——那会让 rc.d 链接在升级后永久消失，
+# 表现为路由器重启后服务不再启动、启动项里显示已禁用。
+if [ "$${PKG_UPGRADE}" = "1" ]; then
+	if [ -f "$${RC_FLAG}" ]; then
+		[ "$$(cat "$${RC_FLAG}" 2>/dev/null)" = "1" ] && \
+			$${INIT} enable >/dev/null 2>&1 || true
+	else
+		# 从旧版（r2 及更早）升级：旧 prerm 无条件 disable 且不会写标记。
+		# 此时无法读取升级前的真实意图，默认恢复自启，避免服务在重启后失效。
+		$${INIT} enable >/dev/null 2>&1 || true
+	fi
+	rm -f "$${RC_FLAG}"
 else
-	$${INITD}/filebrowser-quantum enable >/dev/null 2>&1 || true
-	( setsid "$${INITD}/filebrowser-quantum" start >/dev/null 2>&1 & )
+	# 首次安装：按设计建立开机自启并拉起服务
+	$${INIT} enable >/dev/null 2>&1 || true
+	( setsid "$${INIT}" start >/dev/null 2>&1 & )
 fi
 
 # 清理历史遗留的临时下载，避免 tmpfs 长期占用
@@ -81,6 +94,25 @@ endef
 define Package/$(PKG_NAME)/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+INIT=/etc/init.d/filebrowser-quantum
+RC_FLAG=/tmp/fbq-rc-was-enabled
+
+# 关键：升级 / 重装时 opkg 也会调用 prerm，绝不能在这里 disable 开机自启。
+# opkg 在升级时会设置 PKG_UPGRADE=1；此时仅记录当前自启状态、停服务，
+# 由 postinst 升级后按 RC_FLAG 原样恢复。
+if [ "$${PKG_UPGRADE}" = "1" ]; then
+	if [ -e "/etc/rc.d/S99filebrowser-quantum" ] || [ -e "/etc/rc.d/S50filebrowser-quantum" ] || \
+	   ls /etc/rc.d/*filebrowser-quantum >/dev/null 2>&1; then
+		echo 1 > "$${RC_FLAG}"
+	else
+		echo 0 > "$${RC_FLAG}"
+	fi
+	$${INIT} stop >/dev/null 2>&1 || true
+	rm -rf /tmp/luci-*
+	exit 0
+fi
+
+# 真正卸载：才做完整清理（停服务、取消开机自启、移除自动更新 cron）
 /usr/libexec/filebrowser-quantum-package.sh uninstall "$$@" >/dev/null 2>&1 || true
 rm -rf /tmp/luci-*
 exit 0

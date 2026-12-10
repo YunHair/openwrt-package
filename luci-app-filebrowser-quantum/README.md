@@ -49,10 +49,10 @@ make package/luci-app-filebrowser-quantum/compile V=s
 产物位于 `bin/packages/<arch>/luci/`（或 `packages_ci/`），主包与翻译包各一份：
 
 ```
-luci-app-filebrowser-quantum_1.1-r2_all.ipk            # 主包（英文原文）
-luci-app-filebrowser-quantum_1.1-r2_all.apk
-luci-i18n-filebrowser-quantum-zh-cn_1.1-r2_all.ipk     # 简体中文翻译包
-luci-i18n-filebrowser-quantum-zh-cn_1.1-r2_all.apk
+luci-app-filebrowser-quantum_1.1.1-r1_all.ipk            # 主包（英文原文）
+luci-app-filebrowser-quantum_1.1.1-r1_all.apk
+luci-i18n-filebrowser-quantum-zh-cn_1.1.1-r1_all.ipk     # 简体中文翻译包
+luci-i18n-filebrowser-quantum-zh-cn_1.1.1-r1_all.apk
 ```
 
 ### 方式二：在 OpenWrt SDK 中单独编译
@@ -89,12 +89,12 @@ python3 tools/verify_lmo.py /tmp/x.lmo po/zh_Hans/filebrowserquantum.po
 
 ```bash
 # opkg（传统固件）
-opkg install luci-app-filebrowser-quantum_1.1-r2_all.ipk
-opkg install luci-i18n-filebrowser-quantum-zh-cn_1.1-r2_all.ipk
+opkg install luci-app-filebrowser-quantum_1.1.1-r1_all.ipk
+opkg install luci-i18n-filebrowser-quantum-zh-cn_1.1.1-r1_all.ipk
 
 # apk（OpenWrt 24.10+ / 25.12，未签名包需 --allow-untrusted）
-apk add --allow-untrusted ./luci-app-filebrowser-quantum_1.1-r2_all.apk
-apk add --allow-untrusted ./luci-i18n-filebrowser-quantum-zh-cn_1.1-r2_all.apk
+apk add --allow-untrusted ./luci-app-filebrowser-quantum_1.1.1-r1_all.apk
+apk add --allow-untrusted ./luci-i18n-filebrowser-quantum-zh-cn_1.1.1-r1_all.apk
 ```
 
 翻译包依赖主包，单独安装会被包管理器拒绝。安装后在「系统 → 系统 → 语言和界面」选择

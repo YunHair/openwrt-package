@@ -338,6 +338,19 @@ def main():
     items = collect_main_files()
     lmo, msg_n = make_lmo()
 
+    # uci-defaults：首次启动时确保开机自启链接存在。
+    # 这是 apk 路径的关键——apk 包不带 maintainer script，若无此脚本则
+    # 安装后永远不会 /etc/init.d/... enable，重启后服务不启动。
+    # 对 ipk 是幂等兜底（postinst 已 enable），并能修复历史遗留的链接缺失。
+    autostart_rel = "etc/uci-defaults/luci-filebrowser-quantum-autostart"
+    autostart_body = (
+        '#!/bin/sh\n'
+        '# 首次启动确保开机自启，之后 OpenWrt 会自动删除本脚本。\n'
+        '/etc/init.d/filebrowser-quantum enable >/dev/null 2>&1 || true\n'
+        'exit 0\n'
+    ).encode("utf-8")
+    items.append((autostart_rel, autostart_body, 0o755))
+
     # Build/Prepare 等价：把版本写进前端常量（只改产物，不动源码）
     for i, (relp, data, mode) in enumerate(items):
         if relp.endswith("filebrowserquantum/common.js"):

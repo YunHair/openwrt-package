@@ -18,7 +18,7 @@
  */
 
 // 由 Makefile / build_ipk.py 在打包期写入，用于确认 ipk 与静态资源是否配套
-var FBQ_ASSET_VERSION = '1.1-r2';
+var FBQ_ASSET_VERSION = '1.1.1-r1';
 
 var RPC_OBJECT = 'luci.filebrowser-quantum';
 var UCI_CONFIG = 'filebrowser_quantum';
