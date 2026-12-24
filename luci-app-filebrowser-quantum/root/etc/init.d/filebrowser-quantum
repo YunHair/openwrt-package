@@ -272,6 +272,7 @@ sync_cron() {
 
 start_service() {
 	init_config
+	mkdir -p "$LOGDIR"
 	sync_cron
 	generate_config
 	ensure_source_name
