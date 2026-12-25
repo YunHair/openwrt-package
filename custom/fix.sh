@@ -162,51 +162,82 @@ chmod 755 "$SHARE_DIR/keepalive.sh"
 # ---------------------------------------------------------------------------
 # 3. 修改 init.d：启用 NFTSet 劫持时写入保活 cron；stop 时原有 sed 会自动清理
 # ---------------------------------------------------------------------------
-# 4. 延长 nftables.ut 集合超时：2h -> 8h，给刷新失败留缓冲
+# 4. 延长 nftables.ut 集合超时：统一改为 8h，给刷新失败留缓冲
 # ---------------------------------------------------------------------------
-python3 - "$INITD_FILE" "$NFT_TPL" "$MAKEFILE" <<'PY'
+# 5. 抬升 PKG_RELEASE 到至少 5，使补丁包能覆盖已安装的旧版；跟随上游版本增长
+# ---------------------------------------------------------------------------
+python3 - "$INITD_FILE" "$NFT_TPL" "$MAKEFILE" "$SHARE_DIR" "$ACL_FILE" <<'PY'
+import os
+import re
 import sys
 
-initd_path, nft_path, makefile_path = sys.argv[1], sys.argv[2], sys.argv[3]
+initd_path, nft_path, makefile_path, share_dir, acl_path = sys.argv[1:6]
 
-def replace_once(path, old, new):
-    with open(path, "r", encoding="utf-8") as f:
-        text = f.read()
-    n = text.count(old)
-    if n != 1:
-        raise SystemExit(f"[fix.sh] 锚点匹配 {n} 次（应为 1 次）: {path}\n{old[:100]!r}")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text.replace(old, new, 1))
+def fail(msg):
+    raise SystemExit(f"[fix.sh] {msg}")
 
-anchor = '\t! is_enabled "config" "auto_update" || echo -e "0 ${update_time} * * * $UNM_DIR/update.sh update_core" >> "/etc/crontabs/root"\n\t/etc/init.d/cron restart'
-addition = '''\t! is_enabled "config" "auto_update" || echo -e "0 ${update_time} * * * $UNM_DIR/update.sh update_core" >> "/etc/crontabs/root"
-\tlocal keepalive_ways
-\tconfig_get keepalive_ways "config" "hijack_ways" "use_ipset"
-\tif [ "$keepalive_ways" = "use_ipset" ]; then
-\t\techo -e "*/30 * * * * $UNM_DIR/keepalive.sh" >> "/etc/crontabs/root"
-\tfi
-\t/etc/init.d/cron restart'''
-
+# 3) 在 start_service 的 /etc/init.d/cron restart 之前插入保活 cron
 with open(initd_path, "r", encoding="utf-8") as f:
     initd = f.read()
 if "keepalive.sh" not in initd:
-    replace_once(initd_path, anchor, addition)
+    marker = "\t/etc/init.d/cron restart"
+    pos = initd.find("update.sh update_core")
+    idx = initd.find(marker, pos) if pos != -1 else -1
+    if idx == -1:
+        idx = initd.rfind(marker)
+    if idx == -1:
+        fail("init.d 中未找到 /etc/init.d/cron restart 锚点，请检查上游脚本")
+    insert = (
+        '\tlocal keepalive_ways\n'
+        '\tconfig_get keepalive_ways "config" "hijack_ways" "use_ipset"\n'
+        '\tif [ "$keepalive_ways" = "use_ipset" ]; then\n'
+        '\t\techo -e "*/30 * * * * $UNM_DIR/keepalive.sh" >> "/etc/crontabs/root"\n'
+        '\tfi\n'
+    )
+    with open(initd_path, "w", encoding="utf-8") as f:
+        f.write(initd[:idx] + insert + initd[idx:])
 
+# 4) 集合默认超时统一改为 8h（不写死 2h，兼容上游调整超时值）
 with open(nft_path, "r", encoding="utf-8") as f:
     nft = f.read()
-if "timeout 2h;" in nft:
-    count = nft.count("timeout 2h;")
-    if count != 2:
-        raise SystemExit(f"[fix.sh] nftables.ut 中 timeout 2h; 出现 {count} 次（应为 2 次），请检查上游模板")
+nft_new, n = re.subn(r"timeout\s+\d+[smhd];", "timeout 8h;", nft)
+if n != 2:
+    fail(f"nftables.ut 中 timeout 声明出现 {n} 次（应为 2 次），请检查上游模板")
+if nft_new != nft:
     with open(nft_path, "w", encoding="utf-8") as f:
-        f.write(nft.replace("timeout 2h;", "timeout 8h;"))
+        f.write(nft_new)
 
-# 提升修订号，使打过补丁的 ipk 能覆盖已安装的同版本上游包
+# 5) 修订号不低于 5，且跟随上游增长（幂等，重复执行不会继续 +1）
 with open(makefile_path, "r", encoding="utf-8") as f:
     mk = f.read()
-if "PKG_RELEASE:=4\n" in mk:
+m = re.search(r"^(PKG_RELEASE:=)(\d+)\s*$", mk, re.M)
+if not m:
+    fail("Makefile 中未找到 PKG_RELEASE")
+release = int(m.group(2))
+target = max(release, 5)
+if target != release:
     with open(makefile_path, "w", encoding="utf-8") as f:
-        f.write(mk.replace("PKG_RELEASE:=4\n", "PKG_RELEASE:=5\n", 1))
+        f.write(mk[:m.start(2)] + str(target) + mk[m.end(2):])
+
+# 自检：任何一项不满足就让步骤失败，避免把未打补丁的版本静默推入仓库
+keepalive = os.path.join(share_dir, "keepalive.sh")
+if not (os.path.isfile(keepalive) and os.access(keepalive, os.X_OK)):
+    fail("keepalive.sh 缺失或不可执行")
+with open(initd_path, "r", encoding="utf-8") as f:
+    if "keepalive.sh" not in f.read():
+        fail("init.d 未写入 keepalive cron")
+with open(nft_path, "r", encoding="utf-8") as f:
+    tpl = f.read()
+for name in ("set neteasemusic {", "set neteasemusic6 {", "chain netease_cloud_music"):
+    if name not in tpl:
+        fail(f"nftables.ut 缺少 {name}，keepalive.sh 的硬编码集合/链名可能已失效")
+if tpl.count("timeout 8h;") != 2:
+    fail("nftables.ut 集合超时未全部设为 8h")
+with open(acl_path, "r", encoding="utf-8") as f:
+    acl = f.read()
+for p in ("/var/run/unblockneteasemusic/run.log", "/tmp/run/unblockneteasemusic/run.log"):
+    if p not in acl:
+        fail(f"ACL 缺少日志路径 {p}")
 PY
 
-echo "[fix.sh] 已加入 keepalive.sh、定时刷新、8h 集合超时并提升修订号"
+echo "[fix.sh] 已加入 keepalive.sh、定时刷新、8h 集合超时并抬升修订号（自检通过）"
