@@ -2,6 +2,7 @@ name: Sync
 
 on:
   schedule:
+    - cron: '0 8 * * *'
     - cron: '0 20 * * *'
   workflow_dispatch:
 
@@ -80,7 +81,7 @@ jobs:
         SYNC_TASKS=(
           # 示例1: 同步多个目录（从同一仓库）
           "https://github.com/VIKINGYFY/packages|main|dirs|luci-app-wolultra|"
-          "https://github.com/kiddin9/op-packages|main|dirs|luci-app-podman luci-app-wolplus|"
+          "https://github.com/kiddin9/op-packages|main|dirs|luci-app-podman luci-app-wolplus luci-app-unblockneteasemusic|"
           "https://github.com/kenzok8/small-package|main|dirs|wrtbwmon luci-app-wrtbwmon|"         
           "https://github.com/destan19/OpenAppFilter|master|dirs|oaf luci-app-oaf open-app-filter|"
           "https://github.com/whzhni1/luci-app-lucky|main|dirs|luci-app-lucky|"
@@ -349,6 +350,16 @@ jobs:
           echo "⚠️  Found nested directory: $dir"
         done
     
+    - name: Apply custom fixes
+      run: |
+        if [ -f "custom/fix.sh" ]; then
+          echo "🔧 Running custom/fix.sh ..."
+          chmod +x custom/fix.sh
+          bash custom/fix.sh
+        else
+          echo "⚠️  custom/fix.sh not found, skipping"
+        fi
+
     - name: Commit and push changes
       run: |
         git config user.name "github-actions[bot]"
