@@ -23,9 +23,10 @@ PKG="$REPO_ROOT/luci-app-unblockneteasemusic"
 ACL_FILE="$PKG/root/usr/share/rpcd/acl.d/luci-app-unblockneteasemusic.json"
 INITD_FILE="$PKG/root/etc/init.d/unblockneteasemusic"
 NFT_TPL="$PKG/root/usr/share/unblockneteasemusic/nftables.ut"
+MAKEFILE="$PKG/Makefile"
 SHARE_DIR="$PKG/root/usr/share/unblockneteasemusic"
 
-for f in "$ACL_FILE" "$INITD_FILE" "$NFT_TPL"; do
+for f in "$ACL_FILE" "$INITD_FILE" "$NFT_TPL" "$MAKEFILE"; do
     [ -f "$f" ] || { echo "[fix.sh] 未找到文件: $f" >&2; exit 1; }
 done
 
@@ -163,10 +164,10 @@ chmod 755 "$SHARE_DIR/keepalive.sh"
 # ---------------------------------------------------------------------------
 # 4. 延长 nftables.ut 集合超时：2h -> 8h，给刷新失败留缓冲
 # ---------------------------------------------------------------------------
-python3 - "$INITD_FILE" "$NFT_TPL" <<'PY'
+python3 - "$INITD_FILE" "$NFT_TPL" "$MAKEFILE" <<'PY'
 import sys
 
-initd_path, nft_path = sys.argv[1], sys.argv[2]
+initd_path, nft_path, makefile_path = sys.argv[1], sys.argv[2], sys.argv[3]
 
 def replace_once(path, old, new):
     with open(path, "r", encoding="utf-8") as f:
@@ -199,6 +200,13 @@ if "timeout 2h;" in nft:
         raise SystemExit(f"[fix.sh] nftables.ut 中 timeout 2h; 出现 {count} 次（应为 2 次），请检查上游模板")
     with open(nft_path, "w", encoding="utf-8") as f:
         f.write(nft.replace("timeout 2h;", "timeout 8h;"))
+
+# 提升修订号，使打过补丁的 ipk 能覆盖已安装的同版本上游包
+with open(makefile_path, "r", encoding="utf-8") as f:
+    mk = f.read()
+if "PKG_RELEASE:=4\n" in mk:
+    with open(makefile_path, "w", encoding="utf-8") as f:
+        f.write(mk.replace("PKG_RELEASE:=4\n", "PKG_RELEASE:=5\n", 1))
 PY
 
-echo "[fix.sh] 已加入 keepalive.sh、定时刷新与 8h 集合超时"
+echo "[fix.sh] 已加入 keepalive.sh、定时刷新、8h 集合超时并提升修订号"
