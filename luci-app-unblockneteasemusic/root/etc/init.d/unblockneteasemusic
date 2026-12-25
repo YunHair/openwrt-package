@@ -82,6 +82,11 @@ start_service() {
 	config_get update_time "config" "update_time" "3"
 	sed -i "/$NAME/d" /etc/crontabs/root
 	! is_enabled "config" "auto_update" || echo -e "0 ${update_time} * * * $UNM_DIR/update.sh update_core" >> "/etc/crontabs/root"
+	local keepalive_ways
+	config_get keepalive_ways "config" "hijack_ways" "use_ipset"
+	if [ "$keepalive_ways" = "use_ipset" ]; then
+		echo -e "*/30 * * * * $UNM_DIR/keepalive.sh" >> "/etc/crontabs/root"
+	fi
 	/etc/init.d/cron restart
 
 	mkdir -p "$RUN_DIR"
