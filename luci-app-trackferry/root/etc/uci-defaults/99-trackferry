@@ -1,0 +1,78 @@
+#!/bin/sh
+# 首次安装/升级后初始化：
+#   - 首次安装：从 /usr/share/trackferry/config.default 生成 /etc/config/trackferry
+#   - 升级安装：绝不覆盖已有配置，仅补齐缺失选项并清理废弃项（用户设置全保留）
+
+# 升级固件时保留 TrackFerry 的数据、配置、缓存与二进制
+for p in /etc/trackferry /etc/config/trackferry; do
+	grep -qx "$p" /etc/sysupgrade.conf 2>/dev/null || echo "$p" >> /etc/sysupgrade.conf
+done
+
+chmod 0755 /etc/init.d/trackferry /usr/bin/trackferry-ctl /usr/bin/trackferry-daemon /usr/bin/trackferry-download 2>/dev/null || true
+
+# ---- 首次安装：写入默认配置；升级：保持现有 UCI 原样 ----
+if [ ! -s /etc/config/trackferry ]; then
+	[ -f /usr/share/trackferry/config.default ] && \
+		cp /usr/share/trackferry/config.default /etc/config/trackferry
+fi
+
+# ---- 升级迁移：仅补缺失项 / 清废弃项，不覆盖已有值 ----
+if [ -s /etc/config/trackferry ]; then
+	uci -q get trackferry.main >/dev/null || uci set trackferry.main=main
+	uci -q get trackferry.guard >/dev/null || uci set trackferry.guard=guard
+	uci -q get trackferry.update >/dev/null || uci set trackferry.update=update
+	uci -q get trackferry.firewall >/dev/null || uci set trackferry.firewall=firewall
+
+	migrate() { # $1 section $2 option $3 default —— 只在缺失时写入
+		uci -q get "trackferry.$1.$2" >/dev/null || uci set "trackferry.$1.$2=$3"
+	}
+	migrate main enabled          '1'
+	migrate main binary_path      '/usr/bin/trackferry-bin'
+	migrate main puid             '10001'
+	migrate main pgid             '10001'
+	migrate main data_dir         '/etc/trackferry/data'
+	migrate main cache_dir        '/etc/trackferry/cache'
+	migrate main config_dir       '/etc/trackferry/conf'
+	migrate main listen           ':18561'
+	migrate main tv_listen        ':18562'
+	migrate main public_base_url  ''
+	migrate main feiniu_url       ''
+	migrate main takeover_speakers '*'
+	migrate main cast             '1'
+	migrate main music_dir        ''
+	migrate main mv_dir           ''
+	migrate main ffmpeg           ''
+	migrate main holiday_url      ''
+	migrate guard auto_restart    '1'
+	migrate guard crash_threshold '5'
+	migrate guard crash_window    '300'
+	migrate guard restart_delay   '3'
+	migrate guard max_retries     '10'
+	migrate update release_version ''
+	migrate update arch           'auto'
+	migrate update gh_proxy       ''
+	migrate update auto_update    '0'
+	migrate update check_days     '1'
+	migrate update check_time     '03:00'
+	migrate firewall auto_open    '1'
+	migrate firewall src_zone     'lan'
+
+	# 清理已废弃的旧选项（1.2.0 之前的版本遗留）
+	for opt in auto_public_url extra_config update_check stop_timeout \
+	           extra_udp api_proxy download_proxy http_proxy check_interval keep_backup; do
+		uci -q delete "trackferry.main.$opt"    2>/dev/null
+		uci -q delete "trackferry.guard.$opt"   2>/dev/null
+		uci -q delete "trackferry.update.$opt"  2>/dev/null
+		uci -q delete "trackferry.firewall.$opt" 2>/dev/null
+	done
+
+	uci commit trackferry
+fi
+
+mkdir -p /etc/trackferry/conf /etc/trackferry/data /etc/trackferry/cache /var/run/trackferry 2>/dev/null || true
+
+rm -f /tmp/luci-indexcache.* 2>/dev/null || true
+rm -rf /tmp/luci-modulecache/ 2>/dev/null || true
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+
+exit 0

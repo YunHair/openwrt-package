@@ -1,0 +1,1217 @@
+#!/bin/sh
+# TrackFerry LuCI 控制工具：UCI 读取、配置生成、服务状态、防火墙、更新调度
+# 所有对外输出为 JSON（除 cat/config 子命令），供 LuCI 的 fs.exec 调用
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UCI_FILE="${TRACKFERRY_UCI:-/etc/config/trackferry}"
+RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
+INIT=/etc/init.d/trackferry
+CTL_BIN=/usr/bin/trackferry-download
+CHOWN_BIN="${TRACKFERRY_CHOWN:-chown}"
+LS_BIN="${TRACKFERRY_LS:-ls}"
+CHMOD_BIN="${TRACKFERRY_CHMOD:-chmod}"
+PKG_NAME=trackferry
+
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+
+# ---------- 基础工具 ----------
+uci_get() {
+	local sec="$1" key="$2" def="$3" v=""
+	if command -v uci >/dev/null 2>&1; then
+		v=$(uci -q get "trackferry.$sec.$key" 2>/dev/null)
+	else
+		v=$(awk -v sec="$sec" -v key="$key" '
+			$1 == "config" { gsub(/[\047\042]/, "", $3); cur = $3 }
+			$1 == "option" && cur == sec {
+				gsub(/[\047\042]/, "", $2); gsub(/[\047\042]/, "", $3)
+				if ($2 == key) { print $3; exit }
+			}
+		' "$UCI_FILE" 2>/dev/null)
+	fi
+	[ -n "$v" ] && printf '%s' "$v" || printf '%s' "$def"
+}
+
+json_stream() {
+	awk '
+	BEGIN { ORS = "" }
+	{
+		line = $0
+		gsub(/\033\[[0-9;?]*[A-Za-z]/, "", line)
+		gsub(/\033/, "", line)
+		if (NR > 1) printf "\\n"
+		for (i = 1; i <= length(line); i++) {
+			c = substr(line, i, 1)
+			if (c == "\\") printf "\\\\"
+			else if (c == "\"") printf "\\\""
+			else if (c == "\t") printf "\\t"
+			else if (c == "\r") printf "\\r"
+			else printf "%s", c
+		}
+	}'
+}
+
+json_escape() {
+	printf '%s' "$1" | json_stream
+}
+
+# LuCI 操作日志：与官方二进制日志同格式追加到 control.jsonl（topic=控制）
+ctl_log() {
+	local level="$1" msg="$2" ts f="$RUN_DIR/control.jsonl"
+	ts=$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null)
+	case "$ts" in *%*|'') ts=$(date '+%Y-%m-%dT%H:%M:%S') ;; esac
+	ts=$(printf '%s' "$ts" | sed 's/\([+-][0-9][0-9]\)\([0-9][0-9]\)$/\1:\2/')
+	if [ -f "$f" ] && [ "$(wc -l < "$f" 2>/dev/null || echo 0)" -gt 500 ]; then
+		tail -n 300 "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null
+	fi
+	printf '{"time":"%s","level":"%s","topic":"控制","message":"控制　%s"}\n' \
+		"$ts" "$level" "$(json_escape "$msg")" >> "$f" 2>/dev/null || true
+}
+
+yaml_quote() {
+	s=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
+	printf '"%s"' "$s"
+}
+
+bool_yaml() {
+	case "$1" in 1|true|on|yes|enable) echo true ;; *) echo false ;; esac
+}
+
+yaml_list() {
+	local out="" item
+	local oldifs="$IFS"; IFS=','
+	set -f
+	for item in $1; do
+		# 去掉首尾空白
+		item=$(printf '%s' "$item" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+		[ -z "$item" ] && continue
+		[ -n "$out" ] && out="$out,"
+		out="$out$(yaml_quote "$item")"
+	done
+	set +f
+	IFS="$oldifs"
+	printf '%s' "$out"
+}
+
+get_lan_ip() {
+	local ip=""
+	if command -v ip >/dev/null 2>&1; then
+		ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}')
+	fi
+	[ -z "$ip" ] && command -v uci >/dev/null 2>&1 && ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+	[ -z "$ip" ] && command -v ifconfig >/dev/null 2>&1 && ip=$(ifconfig br-lan 2>/dev/null | awk '/inet /{sub(/addr:/,"");print $2;exit}' | cut -d: -f1)
+	printf '%s' "$ip"
+}
+
+port_of() {
+	printf '%s' "$1" | sed 's/^.*://'
+}
+
+binary_path() { uci_get main binary_path '/usr/bin/trackferry-bin'; }
+data_dir()    { uci_get main data_dir '/etc/trackferry/data'; }
+cache_dir()   { uci_get main cache_dir '/etc/trackferry/cache'; }
+config_dir()  { uci_get main config_dir '/etc/trackferry/conf'; }
+config_file() { printf '%s/config.yaml' "$(config_dir)"; }
+# 官方二进制启动时会从 root 降权到 PUID:PGID（未设置时默认 10001:10001）。
+# 插件生成的配置与数据目录必须属于同一身份，否则新版程序会 permission denied。
+run_uid() {
+	local v; v=$(uci_get main puid '10001')
+	case "$v" in ''|*[!0-9]*|0) v=10001 ;; esac
+	printf '%s' "$v"
+}
+run_gid() {
+	local v; v=$(uci_get main pgid '10001')
+	case "$v" in ''|*[!0-9]*|0) v=10001 ;; esac
+	printf '%s' "$v"
+}
+
+# 无法修改属主（vfat/exfat 等不支持属主的分区、只读挂载）时提示一次，避免每次 prepare 刷日志
+warn_once() { # key message
+	local key="$1" msg="$2" f="$RUN_DIR/warned"
+	grep -Fqx "$key" "$f" 2>/dev/null && return 0
+	printf '%s\n' "$key" >> "$f" 2>/dev/null || true
+	ctl_log warn "$msg"
+	logger -t "$PKG_NAME" "$msg" 2>/dev/null || true
+	printf '%s\n' "$msg" >&2
+}
+
+owner_warn() {
+	local d="$1" uid="$2" gid="$3"
+	warn_once "owner:$d:$uid:$gid" "无法把目录 $d 交给运行身份 $uid:$gid（分区可能不支持修改属主或为只读）；TrackFerry 启动后会降权到该身份运行，若程序报 permission denied，请为该分区改用 uid=$uid、umask=000 的挂载参数，或把数据目录放到 ext4 分区"
+}
+
+# OpenWrt 默认 busybox 未编译 stat（BUSYBOX_DEFAULT_STAT=n），不能依赖 stat 命令。
+# 用 ls -ldn 输出取属主/属组/模式位（BusyBox 与 GNU coreutils 的 ls 都支持）：
+#   drwx------    2 0        0             4096 Dec 31 15:04 /path
+dir_meta() { # dir -> "uid gid mode"，失败返回非 0
+	local line
+	line=$("$LS_BIN" -ldn "$1" 2>/dev/null) || return 1
+	[ -n "$line" ] || return 1
+	set -- $line
+	[ $# -ge 4 ] || return 1
+	printf '%s %s %s' "$3" "$4" "$1"
+}
+
+# 降权身份能否「进入」该目录：只看路径上每一级目录的 x 搜索位（与 r/w 无关）
+# 取不到信息时按“能进入”处理，避免误改系统目录。
+dir_x_for() {
+	local u="$2" g="$3" meta own grp mode c
+	meta=$(dir_meta "$1") || return 0
+	own=$(printf '%s' "$meta" | cut -d' ' -f1)
+	grp=$(printf '%s' "$meta" | cut -d' ' -f2)
+	mode=$(printf '%s' "$meta" | cut -d' ' -f3)
+	if [ "$own" = "$u" ]; then
+		c=$(printf '%s' "$mode" | cut -c4)
+	elif [ "$grp" = "$g" ]; then
+		c=$(printf '%s' "$mode" | cut -c7)
+	else
+		c=$(printf '%s' "$mode" | cut -c10)
+	fi
+	case "$c" in x|s|t) return 0 ;; esac
+	return 1
+}
+
+# 给目录补上运行身份需要的 x 位：按属主/属组/其他只加对应的一位，不改 r/w
+add_x_for() { # dir uid gid
+	local d="$1" u="$2" g="$3" meta own="" grp=""
+	meta=$(dir_meta "$d" 2>/dev/null) || meta=""
+	if [ -n "$meta" ]; then
+		own=$(printf '%s' "$meta" | cut -d' ' -f1)
+		grp=$(printf '%s' "$meta" | cut -d' ' -f2)
+	fi
+	if [ "$own" = "$u" ]; then
+		"$CHMOD_BIN" u+x "$d" 2>/dev/null || true
+	elif [ "$grp" = "$g" ]; then
+		"$CHMOD_BIN" g+x "$d" 2>/dev/null || true
+	else
+		"$CHMOD_BIN" o+x "$d" 2>/dev/null || true
+	fi
+}
+
+# config.yaml 本身 0644 且属主正确仍报 permission denied，只可能是上级目录对降权身份
+# 没有 x（如挂载点根目录是 root 0700）。从目标目录向上逐级检查到 /（不含 /），
+# 缺 x 只补对应 x 位（不改读/写，也不递归），补不上则提示一次。
+# 测试可用 TRACKFERRY_TRAVERSE_STOP 指定排他的停止目录（该目录本身不检查）。
+ensure_traverse() { # dir uid gid
+	local d="$1" uid="$2" gid="$3" base="$1" stop fixed=""
+	stop="${TRACKFERRY_TRAVERSE_STOP:-}"
+	while [ -n "$base" ] && [ "$base" != "/" ] && [ "$base" != "." ]; do
+		[ -n "$stop" ] && [ "$base" = "$stop" ] && break
+		if [ -d "$base" ] && ! dir_x_for "$base" "$uid" "$gid"; then
+			add_x_for "$base" "$uid" "$gid"
+			dir_x_for "$base" "$uid" "$gid" || fixed="$fixed $base"
+		fi
+		base=$(dirname "$base")
+	done
+	[ -z "$fixed" ] && return 0
+	traverse_warn "$fixed" "$uid" "$gid"
+}
+
+traverse_warn() {
+	local dirs="$1" uid="$2" gid="$3"
+	warn_once "trav:$dirs:$uid:$gid" "运行身份 $uid:$gid 也无法进入目录:$dirs（无法补上 x 权限，可能是只读挂载）；TrackFerry 读取配置/写入数据会报 permission denied，请手工执行 chmod o+x 或改用可写分区"
+}
+
+# 三个目录（conf/data/cache）顶层统一：属主归运行身份、权限 0755。
+# 顶层属主不是运行身份时递归 chown（目录可能是 root 新建的 0700，缓存里也可能有 root 属主的旧文件）。
+align_dir() { # dir uid gid
+	local d="$1" uid="$2" gid="$3" cur
+	[ -d "$d" ] || return 0
+	"$CHMOD_BIN" 0755 "$d" 2>/dev/null || true
+	cur=$(dir_meta "$d" 2>/dev/null | cut -d' ' -f1)
+	if [ "$cur" = "$uid" ]; then
+		"$CHOWN_BIN" "$uid:$gid" "$d" 2>/dev/null || true
+		return 0
+	fi
+	if "$CHOWN_BIN" -R "$uid:$gid" "$d" 2>/dev/null; then
+		cur=$(dir_meta "$d" 2>/dev/null | cut -d' ' -f1)
+		[ -n "$cur" ] && [ "$cur" != "$uid" ] && owner_warn "$d" "$uid" "$gid"
+	else
+		owner_warn "$d" "$uid" "$gid"
+	fi
+}
+
+# ---------- 生成 config.yaml 与 /cache 软链 ----------
+do_prepare() {
+	local bdir ddir cdir cf listen tv pub
+	local cache_link="${TRACKFERRY_CACHE_LINK:-/cache}"
+	bdir=$(config_dir); ddir=$(data_dir); cdir=$(cache_dir); cf=$(config_file)
+	mkdir -p "$bdir" "$ddir" "$cdir" "$RUN_DIR" 2>/dev/null || {
+		echo "无法创建目录，请检查磁盘或挂载点"; return 1
+	}
+
+	# 与用户原生部署一致：/cache 指向自定义缓存目录
+	if [ -L "$cache_link" ]; then
+		ln -sfn "$cdir" "$cache_link" 2>/dev/null || true
+	elif [ ! -e "$cache_link" ]; then
+		ln -s "$cdir" "$cache_link" 2>/dev/null || true
+	else
+		logger -t "$PKG_NAME" "$cache_link 已存在且不是软链，跳过创建，缓存仍使用 $cdir" 2>/dev/null || true
+	fi
+
+	listen=$(uci_get main listen ':18561')
+	tv=$(uci_get main tv_listen ':18562')
+	pub=$(uci_get main public_base_url '')
+	if [ -z "$pub" ]; then
+		local lan_ip; lan_ip=$(get_lan_ip)
+		[ -n "$lan_ip" ] && pub="http://${lan_ip}:$(port_of "$listen")"
+	fi
+
+	{
+		echo "# 由 luci-app-trackferry 自动生成，请勿手工编辑"
+		echo "listen: $(yaml_quote "$listen")"
+		echo "tv_listen: $(yaml_quote "$tv")"
+		echo "takeover_speakers: [$(yaml_list "$(uci_get main takeover_speakers '*')")]"
+		echo "update_check: true"
+		echo "cast: $(bool_yaml "$(uci_get main cast '1')")"
+		[ -n "$pub" ] && echo "public_base_url: $(yaml_quote "$pub")"
+		local feiniu music mv ffmpeg holiday
+		feiniu=$(uci_get main feiniu_url ''); [ -n "$feiniu" ] && echo "feiniu_url: $(yaml_quote "$feiniu")"
+		music=$(uci_get main music_dir '');  [ -n "$music" ] && echo "music_dir: $(yaml_quote "$music")"
+		mv=$(uci_get main mv_dir '');        [ -n "$mv" ] && echo "mv_dir: $(yaml_quote "$mv")"
+		ffmpeg=$(uci_get main ffmpeg '');    [ -n "$ffmpeg" ] && echo "ffmpeg: $(yaml_quote "$ffmpeg")"
+		holiday=$(uci_get main holiday_url ''); [ -n "$holiday" ] && echo "holiday_url: $(yaml_quote "$holiday")"
+		echo "data_dir: $(yaml_quote "$ddir")"
+	} > "$cf"
+	"$CHMOD_BIN" 0644 "$cf" 2>/dev/null || true
+
+	# 与官方降权身份（PUID:PGID，默认 10001:10001）对齐：conf/data/cache 三个目录
+	# 都归该身份且为 0755，config.yaml 0644；顶层属主已是该身份时跳过递归（数据/缓存可能很大）。
+	local uid gid
+	uid=$(run_uid); gid=$(run_gid)
+	align_dir "$bdir" "$uid" "$gid"
+	align_dir "$ddir" "$uid" "$gid"
+	align_dir "$cdir" "$uid" "$gid"
+	"$CHOWN_BIN" "$uid:$gid" "$cf" 2>/dev/null || true
+	# 路径上任何一级目录缺 x，降权身份都读不到 config.yaml（644 也没用），逐级补齐
+	ensure_traverse "$bdir" "$uid" "$gid"
+	ensure_traverse "$ddir" "$uid" "$gid"
+	ensure_traverse "$cdir" "$uid" "$gid"
+	printf '%s' "$cf"
+}
+
+# ---------- 崩溃统计与进程指标 ----------
+crash_count() {
+	local win="$1" now ts cnt=0
+	[ -f "$RUN_DIR/crash_times" ] || { echo 0; return; }
+	now=$(date +%s)
+	while read -r ts; do
+		[ -n "$ts" ] || continue
+		if [ "$((now - ts))" -le "$win" ] 2>/dev/null; then cnt=$((cnt + 1)); fi
+	done < "$RUN_DIR/crash_times"
+	echo "$cnt"
+}
+
+proc_metrics() {
+	local pid="$1" cpu="" mempct="0" threads="0" rss="0" vms="0"
+	local st ja jb ua ub hz="100" pages ps memtotal dt
+	local cache="$RUN_DIR/cpu_stat" c_pid c_j c_u
+	[ -n "$pid" ] && [ -d "/proc/$pid" ] || { echo 'cpu=0 rss=0 vms=0 threads=0 mempct=0'; return; }
+
+	# CPU：优先与上次 status 调用的采样快照做差（窗口=两次刷新间隔，通常 5 秒，
+	# 分辨率 0.2%，避免 1 秒窗口 + 10ms tick 粒度下轻负载进程永远读成 0.0%）。
+	# 无快照/快照过期/间隔过短时，退回 1 秒瞬时采样。
+	if command -v getconf >/dev/null 2>&1; then
+		hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+	fi
+	[ -n "$hz" ] && [ "$hz" -gt 0 ] 2>/dev/null || hz=100
+
+	if [ -r "/proc/$pid/stat" ] && [ -r /proc/uptime ]; then
+		st=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null)
+		ja=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
+		ua=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+		jb="$ja"; ub="$ua"
+		if [ -n "$ja" ] && [ -n "$ua" ]; then
+			if [ -r "$cache" ]; then
+				read -r c_pid c_j c_u < "$cache" 2>/dev/null || true
+			fi
+			if [ "$c_pid" = "$pid" ] && [ -n "$c_j" ] && [ -n "$c_u" ] && [ "$ja" -ge "$c_j" ] 2>/dev/null; then
+				dt=$(awk -v a="$c_u" -v b="$ua" 'BEGIN{print b-a}' 2>/dev/null)
+				if [ -n "$dt" ] && awk -v x="$dt" 'BEGIN{exit !(x >= 0.5 && x <= 30)}'; then
+					cpu=$(awk -v d="$((ja - c_j))" -v h="$hz" -v dt="$dt" 'BEGIN{ printf "%.1f", d/h/dt*100 }')
+				fi
+			fi
+			if [ -z "$cpu" ]; then
+				sleep 1
+				st=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null)
+				jb=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
+				ub=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+				if [ -n "$jb" ] && [ -n "$ub" ] && [ "$jb" -ge "$ja" ] 2>/dev/null; then
+					dt=$(awk -v a="$ua" -v b="$ub" 'BEGIN{print b-a}' 2>/dev/null)
+					cpu=$(awk -v d="$((jb - ja))" -v h="$hz" -v dt="$dt" 'BEGIN{ if(dt>0) printf "%.1f", d/h/dt*100; else printf "0.0" }')
+				fi
+			fi
+			[ -n "$cpu" ] || cpu="0.0"
+			printf '%s %s %s\n' "$pid" "$jb" "$ub" > "$cache.tmp" 2>/dev/null && \
+				mv -f "$cache.tmp" "$cache" 2>/dev/null || true
+		fi
+	fi
+	[ -n "$cpu" ] || cpu="0"
+
+	if [ -r "/proc/$pid/status" ]; then
+		rss=$(awk '/^VmRSS:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+		vms=$(awk '/^VmSize:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+		threads=$(awk '/^Threads:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+	fi
+	if [ -z "$rss" ] && [ -r "/proc/$pid/statm" ]; then
+		pages=$(awk '{print $2}' "/proc/$pid/statm" 2>/dev/null)
+		ps=4096
+		command -v getconf >/dev/null 2>&1 && ps=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+		[ -n "$pages" ] && [ -n "$ps" ] && rss=$((pages * ps / 1024))
+	fi
+	if [ -z "$threads" ] && [ -d "/proc/$pid/task" ]; then
+		threads=$(ls -1 "/proc/$pid/task" 2>/dev/null | wc -l)
+	fi
+	[ -n "$rss" ] || rss=0
+	[ -n "$vms" ] || vms=0
+	[ -n "$threads" ] || threads=0
+
+	memtotal=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+	if [ -n "$memtotal" ] && [ "$memtotal" -gt 0 ] 2>/dev/null; then
+		mempct=$(awk -v k="$rss" -v t="$memtotal" 'BEGIN{ printf "%.1f", k*100/t }')
+	fi
+	echo "cpu=$cpu rss=$rss vms=$vms threads=$threads mempct=$mempct"
+}
+
+fmt_uptime() {
+	local s="$1" d h m
+	[ -n "$s" ] && [ "$s" -gt 0 ] 2>/dev/null || { echo '0秒'; return; }
+	d=$((s / 86400)); h=$((s % 86400 / 3600)); m=$((s % 3600 / 60)); s=$((s % 60))
+	local out=""
+	[ "$d" -gt 0 ] && out="${out}${d}天"
+	[ "$h" -gt 0 ] && out="${out}${h}小时"
+	[ "$m" -gt 0 ] && out="${out}${m}分"
+	[ -z "$out" ] && out="${s}秒"
+	printf '%s' "$out"
+}
+
+run_timeout() {
+	local secs="$1"; shift
+	if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
+}
+
+installed_version() {
+	local bin ver
+	bin=$(binary_path)
+	if [ -x "$bin" ]; then
+		ver=$(TRACKFERRY_CONFIG="$(config_file)" run_timeout 5 "$bin" version 2>/dev/null | head -n 1)
+		if [ -n "$ver" ]; then
+			printf '%s' "$ver" | sed -E 's/.*[Vv]?([0-9]+\.[0-9]+\.[0-9]+).*/\1/'
+			return
+		fi
+	fi
+	[ -f "$RUN_DIR/installed_version" ] && cat "$RUN_DIR/installed_version"
+}
+
+# ---------- 子命令 ----------
+do_status() {
+	local bin bpid spid state uptime_s uptime_txt m
+	local cpu="0" mem="0 KB" mempct="0" threads="0" rss="0" vms="0"
+	local crash_th win delay max_retry auto_restart crashes consec halt
+	local enabled="false" running="false" listen tv pub arch ver
+
+	bin=$(binary_path)
+	listen=$(uci_get main listen ':18561')
+	tv=$(uci_get main tv_listen ':18562')
+	pub=$(uci_get main public_base_url '')
+	if [ -z "$pub" ]; then
+		local lan_ip; lan_ip=$(get_lan_ip)
+		[ -n "$lan_ip" ] && pub="http://${lan_ip}:$(port_of "$listen")"
+	fi
+	crash_th=$(uci_get guard crash_threshold '5')
+	win=$(uci_get guard crash_window '300')
+	delay=$(uci_get guard restart_delay '3')
+	max_retry=$(uci_get guard max_retries '10')
+	auto_restart=$(uci_get guard auto_restart '1')
+
+	state=$(cat "$RUN_DIR/state" 2>/dev/null || echo stopped)
+	[ -z "$state" ] && state=stopped
+	bpid=$(cat "$RUN_DIR/pid_binary" 2>/dev/null)
+	spid=$(cat "$RUN_DIR/pid" 2>/dev/null)
+
+	if [ -n "$bpid" ] && [ -d "/proc/$bpid" ] && \
+	   ! grep -q '^State:[[:space:]]*Z' "/proc/$bpid/status" 2>/dev/null; then
+		running=true; state=running
+		m=$(proc_metrics "$bpid")
+		eval "$m"
+		mem=$(awk -v k="$rss" 'BEGIN{ if(k>=1024) printf "%.1f MB", k/1024; else printf "%d KB", k }')
+		local started; started=$(cat "$RUN_DIR/start_ts" 2>/dev/null)
+		uptime_s=0
+		[ -n "$started" ] && uptime_s=$(( $(date +%s) - started ))
+		uptime_txt=$(fmt_uptime "$uptime_s")
+	else
+		bpid=""
+		uptime_s=0; uptime_txt="0秒"
+		[ "$state" = "running" ] && state=stopped
+	fi
+
+	crashes=$(crash_count "$win")
+	consec=$(cat "$RUN_DIR/consecutive" 2>/dev/null || echo 0)
+	case "$consec" in ''|*[!0-9]*) consec=0 ;; esac
+	halt=$(cat "$RUN_DIR/halt_reason" 2>/dev/null || true)
+	# 二进制实际运行中且已稳定运行超过统计窗口：清理陈旧的崩溃保护残留，避免界面误报
+	if [ "$running" = "true" ] && [ "$uptime_s" -ge "$win" ] 2>/dev/null; then
+		if [ "$consec" != "0" ] || [ -s "$RUN_DIR/crash_times" ] || [ -f "$RUN_DIR/crashed" ] || [ -n "$halt" ]; then
+			rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason"
+			echo 0 > "$RUN_DIR/consecutive"
+			: > "$RUN_DIR/crash_times"
+			consec=0; crashes=0; halt=""
+		fi
+	fi
+	arch=$(uci_get update arch 'auto')
+	[ "$arch" = "auto" ] && arch=$(uname -m)
+	ver=$(installed_version)
+	if [ -x "$INIT" ]; then
+		"$INIT" enabled >/dev/null 2>&1 && enabled=true
+	fi
+
+	printf '{\n'
+	printf '  "running": %s,\n' "$running"
+	printf '  "enabled": %s,\n' "$enabled"
+	printf '  "state": "%s",\n' "$(json_escape "$state")"
+	printf '  "pid": "%s",\n' "$bpid"
+	printf '  "supervisor_pid": "%s",\n' "$(cat "$RUN_DIR/pid" 2>/dev/null)"
+	printf '  "cpu": "%s",\n' "$cpu"
+	printf '  "mem": "%s",\n' "$mem"
+	printf '  "mem_pct": "%s",\n' "$mempct"
+	printf '  "rss_kb": %s,\n' "$rss"
+	printf '  "processes": %s,\n' "$([ "$running" = true ] && echo 1 || echo 0)"
+	printf '  "threads": %s,\n' "$threads"
+	printf '  "uptime": "%s",\n' "$uptime_txt"
+	printf '  "uptime_sec": %s,\n' "$uptime_s"
+	printf '  "version": "%s",\n' "$(json_escape "$ver")"
+	printf '  "binary": "%s",\n' "$(json_escape "$bin")"
+	printf '  "config_file": "%s",\n' "$(json_escape "$(config_file)")"
+	printf '  "config_dir": "%s",\n' "$(json_escape "$(config_dir)")"
+	printf '  "data_dir": "%s",\n' "$(json_escape "$(data_dir)")"
+	printf '  "cache_dir": "%s",\n' "$(json_escape "$(cache_dir)")"
+	printf '  "listen": "%s",\n' "$(json_escape "$listen")"
+	printf '  "tv_listen": "%s",\n' "$(json_escape "$tv")"
+	printf '  "web_url": "http://%s:%s",\n' "$(get_lan_ip)" "$(port_of "$listen")"
+	printf '  "public_base_url": "%s",\n' "$(json_escape "$pub")"
+	printf '  "arch": "%s",\n' "$(json_escape "$arch")"
+	printf '  "crashes": %s,\n' "$crashes"
+	printf '  "crash_threshold": %s,\n' "$crash_th"
+	printf '  "crash_window": %s,\n' "$win"
+	printf '  "restart_delay": %s,\n' "$delay"
+	printf '  "max_retries": %s,\n' "$max_retry"
+	printf '  "consecutive_restarts": %s,\n' "$consec"
+	printf '  "halt_reason": "%s",\n' "$(json_escape "$halt")"
+	printf '  "auto_restart": %s,\n' "$(bool_yaml "$auto_restart")"
+	printf '  "release_version": "%s",\n' "$(json_escape "$(uci_get update release_version 'latest')")"
+	printf '  "auto_update": %s\n' "$(bool_yaml "$(uci_get update auto_update '0')")"
+	printf '}\n'
+}
+
+fw_rule_exists() {
+	if command -v uci >/dev/null 2>&1; then
+		[ "$(uci -q get "firewall.$1" 2>/dev/null)" = "rule" ]
+	else
+		grep -qE "^config rule ['\"]?$1['\"]?" /etc/config/firewall 2>/dev/null
+	fi
+}
+
+do_ports() {
+	local web tv src
+	web=$(port_of "$(uci_get main listen ':18561')")
+	tv=$(port_of "$(uci_get main tv_listen ':18562')")
+	src=$(uci_get firewall src_zone 'lan')
+	printf '{\n'
+	printf '  "web_port": "%s",\n' "$web"
+	printf '  "tv_port": "%s",\n' "$tv"
+	printf '  "src_zone": "%s",\n' "$(json_escape "$src")"
+	printf '  "rules": {\n'
+	printf '    "web": %s,\n' "$(fw_rule_exists allow_trackferry_web && echo true || echo false)"
+	printf '    "tv": %s,\n' "$(fw_rule_exists allow_trackferry_tv && echo true || echo false)"
+	printf '    "mdns": %s,\n' "$(fw_rule_exists allow_trackferry_mdns && echo true || echo false)"
+	printf '    "ssdp": %s\n' "$(fw_rule_exists allow_trackferry_ssdp && echo true || echo false)"
+	printf '  },\n'
+	printf '  "firewall_config": %s\n' "$([ -f /etc/config/firewall ] && echo true || echo false)"
+	printf '}\n'
+}
+
+set_fw_rule() {
+	local name="$1" enabled="$2" src="$3" port="$4" proto="$5"
+	uci -q delete "firewall.allow_trackferry_$name"
+	if [ "$enabled" = "1" ]; then
+		uci set "firewall.allow_trackferry_$name=rule"
+		uci set "firewall.allow_trackferry_$name.name=Allow-TrackFerry-$name"
+		uci set "firewall.allow_trackferry_$name.src=$src"
+		uci set "firewall.allow_trackferry_$name.dest_port=$port"
+		uci set "firewall.allow_trackferry_$name.proto=$proto"
+		uci set "firewall.allow_trackferry_$name.target=ACCEPT"
+	fi
+}
+
+do_ports_action() {
+	local action="$1" src tv
+	command -v uci >/dev/null 2>&1 || { echo '{"ok":false,"msg":"缺少 uci"}'; return 1; }
+	src=$(uci_get firewall src_zone 'lan')
+	tv=$(port_of "$(uci_get main tv_listen ':18562')")
+	case "$action" in
+		open)
+			set_fw_rule web 1 "$src" "$(port_of "$(uci_get main listen ':18561')")" tcp
+			[ "$tv" != "off" ] && [ -n "$tv" ] && set_fw_rule tv 1 "$src" "$tv" tcp
+			set_fw_rule mdns 1 "$src" 5353 udp
+			set_fw_rule ssdp 1 "$src" 1900 udp
+			uci commit firewall
+			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+			;;
+		close)
+			set_fw_rule web 0; set_fw_rule tv 0; set_fw_rule mdns 0; set_fw_rule ssdp 0
+			uci commit firewall
+			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+			;;
+		*) echo '{"ok":false,"msg":"未知操作"}'; return 1 ;;
+	esac
+	echo '{"ok":true,"msg":"防火墙规则已更新"}'
+	if [ "$action" = "open" ]; then
+		ctl_log info "放行防火墙端口（Web / TV / mDNS / SSDP）"
+	else
+		ctl_log info "移除应用的防火墙规则"
+	fi
+}
+
+# 程序运行日志：优先读官方二进制的结构化环形日志（$DATA_DIR/events.jsonl，一行一条 JSON，
+# 含 level/topic/message/attrs，供前端按主题/级别筛选）；不存在时回退 console.log 纯文本。
+# 将守护进程的纯文本 events.log（YYYY-MM-DD HH:MM:SS 消息）转为同格式 JSONL（topic=服务）
+events_to_jsonl() {
+	awk '
+	function esc(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		gsub(/\r/, "", s)
+		return s
+	}
+	/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] / {
+		ts = $1 "T" $2
+		msg = $0
+		sub(/^[^ ]+ [^ ]+ /, "", msg)
+		lv = "info"
+		if (msg ~ /失败|不存在|不可执行|停止自动重启|达到最大连续重启/) lv = "error"
+		else if (msg ~ /退出，退出码=|重启/) lv = "warn"
+		printf "{\"time\":\"%s\",\"level\":\"%s\",\"topic\":\"服务\",\"message\":\"服务　%s\"}\n", ts, lv, esc(msg)
+	}' "$1" 2>/dev/null
+}
+
+# 下载/更新日志（update.log，YYYY-MM-DD HH:MM:SS 消息）转为同格式 JSONL（topic=更新）
+update_to_jsonl() {
+	awk '
+	function esc(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		gsub(/\r/, "", s)
+		return s
+	}
+	/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] / {
+		ts = $1 "T" $2
+		msg = $0
+		sub(/^[^ ]+ [^ ]+ /, "", msg)
+		lv = "info"
+		if (msg ~ /回退|取消|跳过|已是最新/) lv = "warn"
+		else if (msg ~ /失败|超时|无法获取|不匹配|不可执行|损坏|无法/) lv = "error"
+		printf "{\"time\":\"%s\",\"level\":\"%s\",\"topic\":\"更新\",\"message\":\"更新　%s\"}\n", ts, lv, esc(msg)
+	}' "$1" 2>/dev/null
+}
+
+# 取得程序实际使用的数据目录：优先读取运行中进程的环境变量 TRACKFERRY_CONFIG 指向的 config.yaml，
+# 取其中的 data_dir；读不到时退回当前生成的 config.yaml。用于定位程序内部日志 events.jsonl。
+binary_data_dir() {
+	local pid cf d="" e p
+	pid=$(cat "$RUN_DIR/pid_binary" 2>/dev/null)
+	if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+		cf=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | awk -F= '$1 == "TRACKFERRY_CONFIG" { print $2; exit }')
+	fi
+	# pid 文件缺失或过期（例如由其它方式启动）：扫描 /proc 中名为 trackferry 的进程的 TRACKFERRY_CONFIG
+	if [ -z "$cf" ]; then
+		for e in /proc/[0-9]*/environ; do
+			p="${e%/environ}"
+			[ -r "$e" ] || continue
+			tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q 'trackferry' || continue
+			cf=$(tr '\0' '\n' < "$e" 2>/dev/null | awk -F= '$1 == "TRACKFERRY_CONFIG" { print $2; exit }')
+			[ -n "$cf" ] && break
+			cf=""
+		done
+	fi
+	[ -n "$cf" ] || cf=$(config_file)
+	if [ -r "$cf" ]; then
+		d=$(awk -F: '/^[[:space:]]*data_dir[[:space:]]*:/ {
+			v = $2
+			sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
+			gsub(/^["\047]|["\047]$/, "", v)
+			print v; exit
+		}' "$cf" 2>/dev/null)
+	fi
+	printf '%s' "$d"
+}
+
+# 程序控制台输出（console.log，官方二进制的 stdout/stderr）转为同格式 JSONL（topic=程序）。
+# 官方文本日志格式：`12-31 07:55:12  注意  播放　开始播放  key=value`
+# （Go slog 由 logx 输出：MM-DD HH:MM:SS + 两个空格 + 级别(调试/注意/错误/4空格) + 两个空格 + 主题　内容）。
+# 同时兼容 `YYYY-MM-DD HH:MM:SS`、`YYYY/MM/DD HH:MM:SS` 等行首/行内时间；无时间的行用 fallback_ts。
+console_to_jsonl() {
+	local f="$1" fts="$2"
+	[ -r "$f" ] || return 0
+	[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
+	awk -v fts="$fts" '
+	function esc(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		gsub(/\r/, "", s)
+		gsub(/\t/, " ", s)
+		return s
+	}
+	{
+		line = $0
+		if (line == "") next
+		sub(/\r$/, "", line)
+		ts = fts
+		msg = line
+		lv = ""
+		# 官方 logx 文本格式：MM-DD HH:MM:SS<两空格>级别<两空格>内容
+		if (match(line, /^[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]  /)) {
+			yr = substr(fts, 1, 4)
+			if (yr !~ /^[0-9][0-9][0-9][0-9]$/) yr = "0000"
+			ts = yr "-" substr(line, 1, 2) "-" substr(line, 4, 2) "T" substr(line, 7, 8)
+			rest = substr(line, 17)
+			if (sub(/^错误[ \t]*/, "", rest)) lv = "error"
+			else if (sub(/^注意[ \t]*/, "", rest)) lv = "warn"
+			else if (sub(/^调试[ \t]*/, "", rest)) lv = "debug"
+			else { lv = "info"; sub(/^[ \t]+/, "", rest) }
+			msg = rest
+		} else if (match(line, /[0-9][0-9][0-9][0-9][-\/][0-9][0-9][-\/][0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+			ts = substr(line, RSTART, 19)
+			gsub(/\//, "-", ts)
+			gsub(/ /, "T", ts)
+			if (RSTART == 1) {
+				msg = substr(line, RLENGTH + 1)
+				sub(/^[ \t]+/, "", msg)
+			}
+		}
+		if (lv == "") {
+			lm = tolower(msg)
+			lv = "info"
+			if (lm ~ /error|fatal|panic/) lv = "error"
+			else if (lm ~ /warn|警告|重试/) lv = "warn"
+			else if (lm ~ /失败|异常/) lv = "error"
+		}
+		printf "{\"time\":\"%s\",\"level\":\"%s\",\"topic\":\"程序\",\"message\":\"程序　%s\"}\n", ts, lv, esc(msg)
+	}' "$f" 2>/dev/null
+}
+
+# 取文件 mtime（epoch 秒）。OpenWrt 默认没有 stat，依次退回 find -printf、ls --full-time + date
+mtime_of() { # file -> epoch seconds
+	local f="$1" t="" s
+	if command -v stat >/dev/null 2>&1; then
+		t=$(stat -c %Y "$f" 2>/dev/null) || t=""
+		case "$t" in ''|*[!0-9]*) t="" ;; esac
+	fi
+	if [ -z "$t" ]; then
+		t=$(find "$f" -maxdepth 0 -printf '%T@\n' 2>/dev/null | cut -d. -f1)
+		case "$t" in ''|*[!0-9]*) t="" ;; esac
+	fi
+	if [ -z "$t" ]; then
+		s=$("$LS_BIN" -ld --full-time "$f" 2>/dev/null | awk '{print $6" "$7}')
+		if [ -n "$s" ]; then
+			t=$(date -D '%Y-%m-%d %H:%M:%S' -d "$s" +%s 2>/dev/null) || t=""
+			case "$t" in ''|*[!0-9]*) t="" ;; esac
+		fi
+	fi
+	[ -n "$t" ] || return 1
+	printf '%s' "$t"
+}
+
+# 判断 $1 是否比 $2 新 60 秒以上（用于判断 console.log 仍在增长而结构化日志未更新）
+newer_than() {
+	local a b
+	a=$(mtime_of "$1") || a=""
+	b=$(mtime_of "$2") || b=""
+	if [ -n "$a" ] && [ -n "$b" ]; then
+		[ "$a" -gt "$((b + 60))" ] 2>/dev/null
+		return
+	fi
+	[ "$1" -nt "$2" ]
+}
+
+# 列出存放数据的存储挂载点（SD 卡 / U 盘 / 数据盘等），排除虚拟文件系统
+storage_roots() {
+	local mp fstype mf="${TRACKFERRY_MOUNTS:-/proc/mounts}"
+	[ -r "$mf" ] || return 0
+	while read -r dev mp fstype _; do
+		[ -n "$mp" ] || continue
+		# 仅取真实块设备挂载（/dev/...），排除 MSYS/容器等非设备项
+		case "$dev" in /dev/*) ;; *) continue ;; esac
+		case "$mp" in /proc*|/sys*|/dev*|/tmp*|/run*|/var*|/overlay|/rom|/) continue ;; esac
+		case "$fstype" in
+			proc|sysfs|tmpfs|devtmpfs|devpts|debugfs|tracefs|securityfs|pstore|cgroup*|mqueue|hugetlbfs|configfs|overlay|squashfs|rootfs|nsfs|bpf|autofs) continue ;;
+		esac
+		printf '%s\n' "$mp"
+	done < "$mf"
+}
+
+# 发现程序内部结构化日志 events.jsonl 所在目录（支持多个输出）：
+# 1) 程序实际 data_dir（运行中进程的 TRACKFERRY_CONFIG 指向的 config.yaml）、UCI data_dir 及其 logs/log/data 子目录、
+#    缓存/运行目录、上级目录；
+# 2) 各存储挂载点（SD 卡 / U 盘 / 数据盘，来自 /proc/mounts）下的常见部署形态：
+#    <mp>/soft/trackferry/data、<mp>/*/soft/trackferry/data、<mp>/trackferry/data 等多层变体；
+# 3) 仍未找到时，在常见目录与挂载点内有限深度搜索（取最近修改的那个）。
+find_events_dirs() {
+	local ddir="$1" yddir="$2" cdir="$3" base f flist t best="" best_t=0 r roots found=0
+	for base in "$yddir" "$ddir" "$yddir/logs" "$ddir/logs" "$yddir/log" "$ddir/log" \
+		"$yddir/data" "$ddir/data" "$cdir" "$RUN_DIR" "$(dirname "$ddir")" "$(dirname "$yddir")"; do
+		[ -n "$base" ] || continue
+		case "$base" in .|/|"") continue ;; esac
+		if [ -s "$base/events.jsonl" ] || [ -s "$base/events.jsonl.1" ]; then
+			printf '%s\n' "$base"
+			found=1
+		fi
+	done
+	roots=$(storage_roots)
+	for r in $roots /mnt /sdcard /media /usb /opt /root; do
+		[ -n "$r" ] && [ -d "$r" ] || continue
+		for base in "$r/soft/trackferry/data" "$r"/*/soft/trackferry/data "$r"/*/*/soft/trackferry/data \
+			"$r"/*/*/*/soft/trackferry/data \
+			"$r/trackferry/data" "$r"/*/trackferry/data "$r"/*/*/trackferry/data "$r"/*/*/*/trackferry/data \
+			"$r/soft/trackferry" "$r"/*/soft/trackferry "$r"/*/*/soft/trackferry \
+			"$r/trackferry" "$r"/*/trackferry "$r"/*/*/trackferry "$r/data"; do
+			[ -s "$base/events.jsonl" ] || continue
+			printf '%s\n' "$base"
+			found=1
+		done
+	done
+	[ "$found" = 1 ] && return 0
+	for base in "$yddir" "$ddir" "$(config_dir)" "$cdir" "$RUN_DIR" /etc/trackferry /tmp /var/log /var/run /opt /root $roots /mnt /sdcard /media; do
+		[ -n "$base" ] && [ -d "$base" ] || continue
+		if command -v timeout >/dev/null 2>&1; then
+			flist=$(timeout 5 find "$base" -maxdepth 5 -type f -name 'events.jsonl' 2>/dev/null | head -n 30)
+		else
+			flist=$(find "$base" -maxdepth 5 -type f -name 'events.jsonl' 2>/dev/null | head -n 30)
+		fi
+		for f in $flist; do
+			[ -s "$f" ] || continue
+			[ "$(dirname "$f")" = "$base" ] && continue
+			t=$(mtime_of "$f" 2>/dev/null || echo 0)
+			if [ -z "$best" ] || [ "$t" -gt "$best_t" ] 2>/dev/null; then
+				best="$f"; best_t="$t"
+			fi
+		done
+	done
+	[ -n "$best" ] && printf '%s\n' "$(dirname "$best")"
+	return 0
+}
+
+# 从日志文件 $1 中截取末尾若干行，使转义后（json_stream）的总字节数不超过 $2，
+# 防止超过 rpcd file.exec 的输出缓冲上限（RPC_FILE_MAX_SIZE = 262144 字节）导致整条命令失败。
+# 输出：保留的行（调用方比较行数变化判断是否发生裁剪）。
+fit_jsonl() {
+	LC_ALL=C awk -v max="$2" '
+	function esc_len(s,   i, c, n) {
+		n = length(s)
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			if (c == "\\" || c == "\"" || c == "\t" || c == "\r") n++
+		}
+		return n
+	}
+	{
+		line[NR] = $0
+		len[NR] = esc_len($0) + 1
+	}
+	END {
+		total = 0; start = NR + 1
+		for (i = NR; i >= 1; i--) {
+			if (total + len[i] > max && i < NR) break
+			total += len[i]
+			start = i
+		}
+		for (i = start; i <= NR; i++) print line[i]
+	}' "$1" 2>/dev/null
+}
+
+# 程序运行日志：按来源分别读取（来源单选，只读该来源文件），或按加权配额合并（all）。
+# 来源：runtime 程序内部日志 events.jsonl(及控制台 console.log) / service 守护进程事件 events.log /
+#       control LuCI 操作 control.jsonl / update 下载更新 update.log / all 合并视图。
+# 输出 JSONL（time/level/topic/message），同时返回各来源文件路径供界面显示。
+# 输出受 rpcd file.exec 缓冲上限约束（RPC_FILE_MAX_SIZE = 262144 字节），超出会导致整条命令失败，
+# 因此把转义后的日志体裁剪到 LOG_BUDGET 字节以内，并返回 truncated 标记。
+do_logs() {
+	local lines="${1:-500}" want="${2:-all}" ddir cdir base ebase="" ef="" cincl=false trunc=false
+	local yddir cons="$RUN_DIR/console.log" content fts
+	local budget="${TRACKFERRY_LOG_BUDGET:-163840}"
+	local sd="$RUN_DIR/.logsrc.$$" s
+	local sf="$RUN_DIR/events.log" cf="$RUN_DIR/control.jsonl" uf="$RUN_DIR/update.log"
+	local take_console=false
+	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=500
+	[ "$budget" -gt 0 ] 2>/dev/null || budget=163840
+	case "$want" in runtime|service|control|update|all) ;; *) want=all ;; esac
+	ddir=$(data_dir)
+	cdir=$(cache_dir)
+	yddir=$(binary_data_dir)
+	rm -rf "$sd" 2>/dev/null
+	mkdir -p "$sd" 2>/dev/null || { printf '{"format":"text","source":"%s","events_file":"","console_file":"","service_file":"","control_file":"","update_file":"","truncated":false,"log":""}\n' "$want"; return 0; }
+	for base in $(find_events_dirs "$ddir" "$yddir" "$cdir"); do
+		ebase="$base"
+		break
+	done
+	[ -n "$ebase" ] && ef="$ebase/events.jsonl"
+	# 程序控制台输出：没有内部结构化日志时必然纳入；有 events.jsonl 但它明显滞后而 console.log 仍在增长时也纳入
+	if [ -s "$cons" ]; then
+		if [ -z "$ebase" ] || newer_than "$cons" "$ebase/events.jsonl"; then
+			take_console=true
+		fi
+	fi
+	if [ "$want" = "all" ]; then
+		# 合并视图：四类来源 + 控制台各自转成 JSONL 后按时间排序取最近 lines 条
+		{
+			if [ -n "$ebase" ]; then
+				[ -s "$ebase/events.jsonl.1" ] && cat "$ebase/events.jsonl.1" 2>/dev/null
+				[ -s "$ebase/events.jsonl" ] && cat "$ebase/events.jsonl" 2>/dev/null
+			fi
+			[ -s "$cf" ] && cat "$cf" 2>/dev/null
+			[ -s "$sf" ] && events_to_jsonl "$sf"
+			[ -s "$uf" ] && update_to_jsonl "$uf"
+			if [ "$take_console" = true ]; then
+				cincl=true
+				fts=$(mtime_of "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
+				[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
+				console_to_jsonl "$cons" "$fts"
+			fi
+		} > "$sd/raw" 2>/dev/null
+		if [ -s "$sd/raw" ]; then
+			content=$(
+				LC_ALL=C awk '
+				# 宽松提取 JSON 行的 time 值，统一为 YYYY-MM-DD HH:MM:SS 作为排序键
+				function tkey(line,   p, v, i, c, e, j, r) {
+					p = index(line, "\"time\"")
+					if (p <= 0) return "0000-00-00 00:00:00"
+					v = substr(line, p + 6)
+					i = 1
+					while (i <= length(v)) {
+						c = substr(v, i, 1)
+						if (c == " " || c == ":" || c == "\"" || c == "\t") i++
+						else break
+					}
+					v = substr(v, i)
+					e = index(v, "\"")
+					if (e > 0) v = substr(v, 1, e - 1)
+					for (j = 1; j <= 4; j++) {
+						c = substr(v, j, 1)
+						if (c < "0" || c > "9") return "0000-00-00 00:00:00"
+					}
+					if (length(v) < 19) return "0000-00-00 00:00:00"
+					v = substr(v, 1, 19)
+					r = ""
+					for (j = 1; j <= 19; j++) {
+						c = substr(v, j, 1)
+						if (c == "T") c = " "
+						r = r c
+					}
+					return r
+				}
+				{ print tkey($0) "\t" $0 }' "$sd/raw" | LC_ALL=C sort -s | cut -f2- | tail -n "$lines"
+			)
+		fi
+	else
+		# 单来源：只读该来源文件，不做跨来源合并
+		case "$want" in
+		runtime)
+			if [ -n "$ebase" ]; then
+				{
+					[ -s "$ebase/events.jsonl.1" ] && cat "$ebase/events.jsonl.1" 2>/dev/null
+					[ -s "$ebase/events.jsonl" ] && cat "$ebase/events.jsonl" 2>/dev/null
+				} > "$sd/out"
+			fi
+			if [ "$take_console" = true ]; then
+				cincl=true
+				fts=$(mtime_of "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
+				[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
+				console_to_jsonl "$cons" "$fts" >> "$sd/out"
+			fi
+			;;
+		service)
+			[ -s "$sf" ] && events_to_jsonl "$sf" > "$sd/out"
+			;;
+		control)
+			[ -s "$cf" ] && cat "$cf" > "$sd/out" 2>/dev/null
+			;;
+		update)
+			[ -s "$uf" ] && update_to_jsonl "$uf" > "$sd/out"
+			;;
+		esac
+		if [ -s "$sd/out" ]; then
+			content=$(tail -n "$lines" "$sd/out")
+		else
+			content=""
+		fi
+	fi
+	rm -rf "$sd"
+	if [ "$want" = "all" ] && [ -z "$content" ]; then
+		# 没有任何结构化/控制台日志：回退原始控制台文本（兼容空日志场景）
+		local rawc
+		rawc=$(tail -n "$lines" "$cons" 2>/dev/null | tail -c 65536)
+		printf '{"format":"text","source":"all","events_file":"%s","console_file":"%s","service_file":"%s","control_file":"%s","update_file":"%s","console_included":false,"truncated":false,"log":"' \
+			"$(json_escape "$ef")" "$(json_escape "$cons")" "$(json_escape "$sf")" "$(json_escape "$cf")" "$(json_escape "$uf")"
+		printf '%s' "$rawc" | json_stream
+		printf '"}\n'
+		return 0
+	fi
+	local trimmed alln keptn
+	printf '%s\n' "$content" > "$sd.tmp" 2>/dev/null
+	alln=$(wc -l < "$sd.tmp" 2>/dev/null || echo 0)
+	trimmed=$(fit_jsonl "$sd.tmp" "$budget")
+	keptn=$(printf '%s\n' "$trimmed" | wc -l 2>/dev/null || echo 0)
+	if [ "$keptn" -lt "$alln" ] 2>/dev/null; then
+		trunc=true
+		content=$(printf '%s\n' "$trimmed")
+	fi
+	rm -f "$sd.tmp"
+	printf '{"format":"jsonl","source":"%s","events_file":"%s","console_file":"%s","service_file":"%s","control_file":"%s","update_file":"%s","console_included":%s,"truncated":%s,"log":"' \
+		"$want" "$(json_escape "$ef")" "$(json_escape "$cons")" "$(json_escape "$sf")" "$(json_escape "$cf")" "$(json_escape "$uf")" "$cincl" "$trunc"
+	printf '%s' "$content" | json_stream
+	printf '"}\n'
+}
+
+do_update_logs() {
+	local lines="${1:-200}" f="$RUN_DIR/update.log"
+	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=200
+	printf '{"log":"'
+	if [ -f "$f" ]; then tail -n "$lines" "$f" | json_stream; fi
+	printf '"}\n'
+}
+
+do_control() {
+	local act="$1" msg label sp
+	[ -x "$INIT" ] || { printf '{"ok":false,"msg":"缺少 init 脚本"}'; return 1; }
+	case "$act" in
+		start)
+			label="启动服务"; do_prepare >/dev/null
+			# 崩溃保护待命中：手动启动视作人工干预，清除保护状态后重启守护进程
+			if [ -f "$RUN_DIR/crashed" ] || [ -f "$RUN_DIR/halt_reason" ]; then
+				rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times"
+				echo 0 > "$RUN_DIR/consecutive"
+				"$INIT" restart
+				msg="已清除崩溃保护并启动"
+			else
+				"$INIT" start
+				msg="已启动"
+			fi
+			;;
+		stop)    label="停止服务"; "$INIT" stop; msg="已停止" ;;
+		restart)
+			label="重启服务"; do_prepare >/dev/null
+			# 人工重启视作重置崩溃保护，避免旧计数让新实例一启动就被判超限
+			rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times"
+			echo 0 > "$RUN_DIR/consecutive"
+			"$INIT" restart
+			msg="已重启"
+			;;
+		enable)
+			label="开启开机自启"
+			"$INIT" enable
+			command -v uci >/dev/null 2>&1 && { uci set trackferry.main.enabled=1; uci commit trackferry; }
+			msg="已开启开机自启"
+			;;
+		disable)
+			label="关闭开机自启"
+			"$INIT" disable
+			command -v uci >/dev/null 2>&1 && { uci set trackferry.main.enabled=0; uci commit trackferry; }
+			msg="已关闭开机自启"
+			;;
+		apply)
+			label="保存配置并应用"
+			do_prepare >/dev/null || { ctl_log error "保存配置并应用失败：配置生成失败"; printf '{"ok":false,"msg":"配置生成失败"}'; return 1; }
+			if [ "$(uci_get main enabled '1')" = "1" ]; then
+				"$INIT" enable >/dev/null 2>&1 || true
+			else
+				"$INIT" disable >/dev/null 2>&1 || true
+			fi
+			if [ "$(uci_get firewall auto_open '1')" = "1" ]; then do_ports_action open >/dev/null; fi
+			# 应用新配置时重置崩溃保护状态，让修改后的配置能重新生效
+			rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times"
+			echo 0 > "$RUN_DIR/consecutive"
+			if [ "$(uci_get main enabled '1')" = "1" ]; then
+				"$INIT" restart >/dev/null 2>&1 || true
+			else
+				"$INIT" stop >/dev/null 2>&1 || true
+			fi
+			msg="配置已生成并应用"
+			;;
+		reset-crash)
+			label="清零崩溃统计"
+			rm -f "$RUN_DIR/crash_times" "$RUN_DIR/consecutive" "$RUN_DIR/crashed" "$RUN_DIR/halt_reason"
+			# 守护进程待命中（PID 存活）时，删除 crashed 标记后会自动重新启动服务
+			sp=$(cat "$RUN_DIR/pid" 2>/dev/null)
+			if [ -n "$sp" ] && [ -d "/proc/$sp" ]; then
+				echo starting > "$RUN_DIR/state"
+				msg="崩溃统计已清零，服务将自动重新启动"
+			else
+				echo stopped > "$RUN_DIR/state"
+				msg="崩溃统计已清零"
+			fi
+			;;
+		*) printf '{"ok":false,"msg":"未知动作"}'; return 1 ;;
+	esac
+	ctl_log info "$label"
+	printf '{"ok":true,"msg":"%s"}\n' "$(json_escape "$msg")"
+}
+
+do_setup_code() {
+	local bin out cf reset_cmd
+	bin=$(binary_path)
+	cf=$(config_file)
+	if [ ! -x "$bin" ]; then echo '{"ok":false,"msg":"二进制不存在"}'; return 1; fi
+	out=$(TRACKFERRY_CONFIG="$cf" run_timeout 8 "$bin" setup-code 2>&1)
+	reset_cmd="TRACKFERRY_CONFIG=$cf $bin reset-admin"
+	# 官方二进制在 Docker 场景会提示 docker exec ... reset-admin，这里改为二进制模式命令
+	out=$(printf '%s' "$out" | sed "s|docker exec trackferry /trackferry reset-admin|$reset_cmd|g")
+	printf '{"ok":true,"output":"%s","reset_cmd":"%s"}\n' "$(json_escape "$out")" "$(json_escape "$reset_cmd")"
+}
+
+do_version() {
+	local ver; ver=$(installed_version)
+	printf '{"version":"%s"}\n' "$(json_escape "$ver")"
+}
+
+# 持久化「目标架构」：供下载与更新页面下拉框使用，避免刷新/保存后被重置为自动检测
+do_set_arch() {
+	local arch="$1" tmp
+	case "$arch" in
+		auto|amd64|arm64|armv7) ;;
+		*) printf '{"ok":false,"msg":"不支持的目标架构"}\n'; return 1 ;;
+	esac
+	if command -v uci >/dev/null 2>&1; then
+		uci set "trackferry.update.arch=$arch" >/dev/null 2>&1 && \
+			uci commit trackferry >/dev/null 2>&1 || {
+			printf '{"ok":false,"msg":"写入配置失败"}\n'; return 1
+		}
+	elif [ -f "$UCI_FILE" ]; then
+		tmp="$UCI_FILE.tmp.$$"
+		awk -v arch="$arch" '
+			function put() { printf "\toption arch \047%s\047\n", arch; done = 1 }
+			$1 == "config" {
+				if (insec && !done) put()
+				insec = (($2 == "update") || ($3 == "\047update\047" || $3 == "\042update\042"))
+				print; next
+			}
+			insec && $1 == "option" && $2 == "arch" { put(); next }
+			{ print }
+			END {
+				if (insec && !done) put()
+				if (!done) printf "\nconfig update \047update\047\n\toption arch \047%s\047\n", arch
+			}
+		' "$UCI_FILE" > "$tmp" && mv "$tmp" "$UCI_FILE" || {
+			rm -f "$tmp"; printf '{"ok":false,"msg":"写入配置失败"}\n'; return 1
+		}
+	else
+		printf '{"ok":false,"msg":"找不到配置文件"}\n'; return 1
+	fi
+	ctl_log info "目标架构设置为 ${arch}"
+	printf '{"ok":true,"arch":"%s"}\n' "$arch"
+}
+
+do_download() {
+	local target="$1" force="${2:-0}" arch="${3:-}" args
+	[ -x "$CTL_BIN" ] || { printf '{"ok":false,"msg":"缺少下载程序"}\n'; return 0; }
+	if [ -f "$RUN_DIR/download.pid" ] && [ -d "/proc/$(cat "$RUN_DIR/download.pid" 2>/dev/null)" ]; then
+		echo '{"ok":true,"started":false,"msg":"下载任务已在进行"}'; return 0
+	fi
+	rm -f "$RUN_DIR/download.json" "$RUN_DIR/download.pid"
+	args="--target $target --force $force"
+	[ -n "$arch" ] && args="$args --arch $arch"
+	if command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -b -S -m -p "$RUN_DIR/download.pid" -x "$CTL_BIN" -- $args
+	else
+		"$CTL_BIN" $args >/dev/null 2>&1 &
+		echo $! > "$RUN_DIR/download.pid"
+	fi
+	if [ -n "$arch" ] && [ "$arch" != "auto" ] && [ "$arch" != "AUTO" ]; then
+		ctl_log info "开始下载并安装 ${target}（架构 ${arch}）"
+	else
+		ctl_log info "开始下载并安装 ${target}（架构 自动识别）"
+	fi
+	echo '{"ok":true,"started":true,"msg":"下载任务已启动"}'
+}
+
+do_download_status() {
+	if [ -f "$RUN_DIR/download.json" ]; then
+		cat "$RUN_DIR/download.json"
+	else
+		echo '{"status":"idle","percent":0,"downloaded":0,"total":0,"speed":"","msg":""}'
+	fi
+}
+
+do_download_cancel() {
+	local pid; pid=$(cat "$RUN_DIR/download.pid" 2>/dev/null)
+	if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+	rm -f "$RUN_DIR/download.pid"
+	ctl_log info "取消本次下载任务"
+	echo '{"ok":true,"msg":"已取消"}'
+}
+
+# 发布列表：只读本地缓存（后台刷新写入），保证 rpcd 调用瞬时返回，避免前端 XHR 超时
+do_releases() {
+	if [ -f "$RUN_DIR/releases.json" ]; then
+		cat "$RUN_DIR/releases.json" 2>/dev/null || printf '{"ok":true,"releases":[],"ts":0}\n'
+	else
+		printf '{"ok":true,"releases":[],"ts":0}\n'
+	fi
+}
+
+# 触发后台刷新发布列表（不等待网络），结果由 trackferry-download --refresh-releases 原子写入缓存
+do_releases_refresh() {
+	[ -x "$CTL_BIN" ] || { printf '{"ok":false,"msg":"缺少下载程序"}\n'; return 0; }
+	if [ -f "$RUN_DIR/releases.pid" ] && [ -d "/proc/$(cat "$RUN_DIR/releases.pid" 2>/dev/null)" ]; then
+		printf '{"ok":true,"started":false}\n'; return 0
+	fi
+	if command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -b -S -m -p "$RUN_DIR/releases.pid" -x "$CTL_BIN" -- --refresh-releases >/dev/null 2>&1
+	else
+		"$CTL_BIN" --refresh-releases >/dev/null 2>&1 &
+		echo $! > "$RUN_DIR/releases.pid"
+	fi
+	printf '{"ok":true,"started":true}\n'
+}
+
+do_clear_logs() {
+	local ddir yddir cdir d f
+	ddir=$(data_dir); yddir=$(binary_data_dir); cdir=$(cache_dir)
+	: > "$RUN_DIR/console.log" 2>/dev/null || true
+	: > "$RUN_DIR/control.jsonl" 2>/dev/null || true
+	: > "$RUN_DIR/events.log" 2>/dev/null || true
+	: > "$RUN_DIR/update.log" 2>/dev/null || true
+	for d in $(find_events_dirs "$ddir" "$yddir" "$cdir") "$ddir" "$yddir" "$ddir/logs" "$yddir/logs"; do
+		[ -n "$d" ] && [ -d "$d" ] || continue
+		for f in "$d/events.jsonl" "$d/events.jsonl.1"; do
+			[ -f "$f" ] && : > "$f" 2>/dev/null
+		done
+	done
+	echo '{"ok":true,"msg":"运行日志已清空"}'
+}
+
+do_config_show() {
+	[ -f "$(config_file)" ] || do_prepare >/dev/null
+	printf '{"config":"'
+	cat "$(config_file)" | json_stream
+	printf '"}\n'
+}
+
+case "$1" in
+	prepare)    do_prepare ;;
+	status)     do_status ;;
+	ports)      do_ports ;;
+	ports-open) do_ports_action open ;;
+	ports-close) do_ports_action close ;;
+	logs)       do_logs "$2" "$3" ;;
+	update-logs) do_update_logs "$2" ;;
+	clear-logs) do_clear_logs ;;
+	start|stop|restart|enable|disable|apply|reset-crash) do_control "$1" ;;
+	setup-code) do_setup_code ;;
+	version)    do_version ;;
+	download)   do_download "$2" "$3" "$4" ;;
+	set-arch)   do_set_arch "$2" ;;
+	download-status) do_download_status ;;
+	download-cancel) do_download_cancel ;;
+	releases)   do_releases ;;
+	releases-refresh) do_releases_refresh ;;
+	config)     do_config_show ;;
+	*) echo '{"ok":false,"msg":"用法: trackferry-ctl status|start|stop|restart|enable|disable|apply|ports|ports-open|ports-close|logs|update-logs|setup-code|version|download|download-status|download-cancel|releases|releases-refresh|config|prepare"}'; exit 1 ;;
+esac

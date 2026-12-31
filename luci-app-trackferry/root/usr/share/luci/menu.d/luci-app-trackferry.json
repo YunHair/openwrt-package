@@ -1,0 +1,56 @@
+{
+	"admin/services/trackferry": {
+		"title": "TrackFerry",
+		"order": 60,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-trackferry" ]
+		}
+	},
+	"admin/services/trackferry/status": {
+		"title": "Status",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "trackferry/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-trackferry" ]
+		}
+	},
+	"admin/services/trackferry/settings": {
+		"title": "Settings",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "trackferry/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-trackferry" ]
+		}
+	},
+	"admin/services/trackferry/update": {
+		"title": "Download & Update",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "trackferry/update"
+		},
+		"depends": {
+			"acl": [ "luci-app-trackferry" ]
+		}
+	},
+	"admin/services/trackferry/logs": {
+		"title": "Logs",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "trackferry/logs"
+		},
+		"depends": {
+			"acl": [ "luci-app-trackferry" ]
+		}
+	}
+}

@@ -1,0 +1,13 @@
+Package: luci-app-trackferry
+Version: 1.5.3
+Depends: libc, luci-base, rpcd, rpcd-mod-file, curl, ca-certificates
+SourceName: luci-app-trackferry
+License: MIT
+Section: luci
+URL: https://github.com/madrays/trackferry
+Maintainer: WorkBuddy
+Architecture: all
+Description: TrackFerry LuCI App (binary mode)
+ Manage the official madrays/trackferry Linux binary from LuCI:
+ live status, service control, port management, config generation,
+ crash guard and resumable GitHub updates with proxy acceleration.

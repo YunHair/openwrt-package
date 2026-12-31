@@ -1,0 +1,463 @@
+#!/bin/sh
+# TrackFerry 二进制下载与更新器
+# 支持：架构自动识别(amd64/arm64/armv7)、GitHub API/下载加速站前缀、断点续传、加速站失败自动回退直连
+# 由 trackferry-ctl download 以后台方式启动，进度写入 /var/run/trackferry/download.json
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UCI_FILE="${TRACKFERRY_UCI:-/etc/config/trackferry}"
+RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
+INIT=/etc/init.d/trackferry
+CURL_BIN="${TRACKFERRY_CURL:-curl}"
+ARCH_OVERRIDE=""
+REPO=madrays/trackferry
+API_BASE="https://api.github.com/repos/$REPO"
+DL_BASE="https://github.com/$REPO/releases/download"
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+
+uci_get() {
+	local sec="$1" key="$2" def="$3" v=""
+	if command -v uci >/dev/null 2>&1; then
+		v=$(uci -q get "trackferry.$sec.$key" 2>/dev/null)
+	else
+		v=$(awk -v sec="$sec" -v key="$key" '
+			$1 == "config" { gsub(/[\047\042]/, "", $3); cur = $3 }
+			$1 == "option" && cur == sec {
+				gsub(/[\047\042]/, "", $2); gsub(/[\047\042]/, "", $3)
+				if ($2 == key) { print $3; exit }
+			}
+		' "$UCI_FILE" 2>/dev/null)
+	fi
+	[ -n "$v" ] && printf '%s' "$v" || printf '%s' "$def"
+}
+
+json_escape() {
+	printf '%s' "$1" | awk '
+	BEGIN { ORS = "" }
+	{
+		if (NR > 1) printf "\\n"
+		for (i = 1; i <= length($0); i++) {
+			c = substr($0, i, 1)
+			if (c == "\\") printf "\\\\"
+			else if (c == "\"") printf "\\\""
+			else if (c == "\t") printf "\\t"
+			else printf "%s", c
+		}
+	}'
+}
+
+update_log() {
+	local ts; ts=$(date '+%Y-%m-%d %H:%M:%S')
+	printf '%s %s\n' "$ts" "$1" >> "$RUN_DIR/update.log" 2>/dev/null || true
+	command -v logger >/dev/null 2>&1 && logger -t trackferry "$1" || true
+	if [ -f "$RUN_DIR/update.log" ] && [ "$(wc -l < "$RUN_DIR/update.log")" -gt 1000 ]; then
+		tail -n 500 "$RUN_DIR/update.log" > "$RUN_DIR/update.log.tmp" 2>/dev/null && \
+			mv -f "$RUN_DIR/update.log.tmp" "$RUN_DIR/update.log"
+	fi
+}
+
+DL_SPEED=""
+progress() {
+	# $1 status $2 percent $3 downloaded $4 total $5 msg $6 version $7 arch $8 url
+	cat > "$RUN_DIR/download.json" <<EOF
+{
+  "status": "$1",
+  "percent": $2,
+  "downloaded": $3,
+  "total": $4,
+  "speed": "$(json_escape "$DL_SPEED")",
+  "msg": "$(json_escape "$5")",
+  "version": "$(json_escape "$6")",
+  "arch": "$(json_escape "$7")",
+  "url": "$(json_escape "$8")"
+}
+EOF
+}
+
+normalize_prefix() {
+	local p="$1"
+	[ -z "$p" ] && return 0
+	case "$p" in
+		http://*|https://*|socks5://*) ;;
+		*) p="https://$p" ;;
+	esac
+	case "$p" in
+		*/) printf '%s' "$p" ;;
+		*) printf '%s/' "$p" ;;
+	esac
+}
+
+detect_arch() {
+	local a cfg
+	# "auto" 表示未指定，交由 UCI 配置 / uname 实际检测
+	case "$ARCH_OVERRIDE" in
+		""|auto|AUTO) ;;
+		*) printf '%s' "$ARCH_OVERRIDE"; return ;;
+	esac
+	cfg=$(uci_get update arch 'auto')
+	if [ "$cfg" != "auto" ] && [ -n "$cfg" ]; then printf '%s' "$cfg"; return; fi
+	a=$(uname -m)
+	case "$a" in
+		x86_64|amd64) echo amd64 ;;
+		aarch64|arm64) echo arm64 ;;
+		armv7l|armv7|armv7a|armhf|armv8l|armv8b) echo armv7 ;;
+		*) echo "$a" ;;
+	esac
+}
+
+curl_opts() {
+	CURL_OPTS="--connect-timeout 20 --max-time 900 --retry 2 --retry-delay 2 -fsSL"
+}
+
+api_get() {
+	local suffix="$1" ppx
+	ppx=$(normalize_prefix "$(uci_get update gh_proxy '')")
+	if [ -n "$ppx" ]; then
+		$CURL_BIN --connect-timeout 10 --max-time 30 --retry 1 -fsSL "${ppx}${API_BASE}${suffix}" 2>/dev/null && return 0
+	fi
+	$CURL_BIN --connect-timeout 10 --max-time 30 --retry 1 -fsSL "${API_BASE}${suffix}" 2>/dev/null
+}
+
+# 发布列表接口专用：短超时、不重试，失败尽快收尾（现在由后台任务调用，不阻塞界面）
+api_get_list() {
+	local suffix="$1" ppx
+	ppx=$(normalize_prefix "$(uci_get update gh_proxy '')")
+	if [ -n "$ppx" ]; then
+		$CURL_BIN --connect-timeout 8 --max-time 12 -fsSL "${ppx}${API_BASE}${suffix}" 2>/dev/null && return 0
+	fi
+	$CURL_BIN --connect-timeout 8 --max-time 12 -fsSL "${API_BASE}${suffix}" 2>/dev/null
+}
+
+apply_dl_prefix() {
+	local url="$1" ppx
+	ppx=$(normalize_prefix "$(uci_get update gh_proxy '')")
+	printf '%s' "${ppx}${url}"
+}
+
+# 从 GitHub release JSON 中提取指定架构资产的 name / size / browser_download_url
+# 同时兼容格式化多行 JSON 与压缩单行 JSON
+parse_asset() {
+	local arch="$1"
+	awk -v arch="$arch" '
+	{
+		line = $0
+		if (match(line, /"name": *"[^"]*"/)) {
+			n = substr(line, RSTART, RLENGTH)
+			gsub(/.*"name": *"/, "", n)
+			gsub(/".*/, "", n)
+		}
+		if (match(line, /"size": *[0-9]+/)) {
+			s = substr(line, RSTART, RLENGTH)
+			gsub(/[^0-9]/, "", s)
+		}
+		if (match(line, /"browser_download_url": *"[^"]*"/)) {
+			u = substr(line, RSTART, RLENGTH)
+			gsub(/.*"browser_download_url": *"/, "", u)
+			gsub(/".*/, "", u)
+			if (n ~ ("^trackferry-[0-9]+\\.[0-9]+\\.[0-9]+-linux-" arch "$"))
+				printf "%s\t%s\t%s\n", n, s, u
+			n = ""; s = ""
+		}
+	}'
+}
+
+ver_num() {
+	printf '%s' "$1" | sed -E 's/^v//; s/[^0-9.].*//' | awk -F. '{printf "%d%03d%03d", $1+0, $2+0, $3+0}'
+}
+
+current_version() {
+	local bin out
+	bin=$(uci_get main binary_path '/usr/bin/trackferry-bin')
+	if [ -x "$bin" ]; then
+		out=$(TRACKFERRY_CONFIG="$(uci_get main config_dir '/etc/trackferry/conf')/config.yaml" timeout 5 "$bin" version 2>/dev/null | head -n 1)
+		printf '%s' "$out" | sed -E 's/.*[Vv]?([0-9]+\.[0-9]+\.[0-9]+).*/\1/'
+	fi
+}
+
+list_releases() {
+	# $1=cache 时把结果原子写入 $RUN_DIR/releases.json，否则直接打印
+	# ts=完成时间（秒，用于判断缓存是否过期）；rev=秒+0.01 秒精度（用于前端判断"本次刷新已完成"）
+	local mode="${1:-}" json tags out ts rev frac first t
+	ts=$(date +%s)
+	frac=$(awk '{split($1,a,"."); print a[2]}' /proc/uptime 2>/dev/null | tr -dc '0-9' | head -c 2)
+	[ -n "$frac" ] || frac=00
+	rev="${ts}${frac}"
+	if ! json=$(api_get_list "/releases?per_page=10"); then
+		out='{"ok":false,"msg":"无法访问 GitHub API，请检查加速代理或网络","releases":[],"ts":'"$ts"',"rev":'"$rev"'}'
+	else
+		tags=$(printf '%s' "$json" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*: *"//; s/"$//' | head -n 10)
+		out='{"ok":true,"releases":['
+		first=1
+		for t in $tags; do
+			[ "$first" -eq 0 ] && out="${out},"
+			first=0
+			out="${out}{\"tag\":\"$(json_escape "$t")\"}"
+		done
+		out="${out}],\"ts\":${ts},\"rev\":${rev}}"
+	fi
+	if [ "$mode" = "cache" ]; then
+		printf '%s\n' "$out" > "$RUN_DIR/releases.json.tmp" 2>/dev/null && \
+			mv -f "$RUN_DIR/releases.json.tmp" "$RUN_DIR/releases.json" 2>/dev/null
+	else
+		printf '%s\n' "$out"
+	fi
+}
+
+# 不依赖 od 扩展选项的 ELF 魔数检测（兼容 BusyBox dd）
+elf_magic_ok() {
+	local sig
+	sig=$(dd if="$1" bs=1 count=4 2>/dev/null)
+	[ "$sig" = "$(printf '\177ELF')" ]
+}
+
+elf_head_hex() {
+	head -c 8 "$1" 2>/dev/null | od -An -tx1 -v 2>/dev/null | tr -d ' \n' | head -c 16
+}
+
+# ELF 头 e_machine 字段（偏移 18 起 2 字节小端）→ 架构名
+# x86-64=3e00  aarch64=b700  arm=2800
+elf_machine_name() {
+	local hex
+	hex=$(dd if="$1" bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 -v 2>/dev/null | tr -d ' \n')
+	case "$hex" in
+		3e00) echo amd64 ;;
+		b700) echo arm64 ;;
+		2800) echo armv7 ;;
+		*) echo "" ;;
+	esac
+}
+
+run_timeout() {
+	local secs="$1"; shift
+	if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
+}
+
+# 校验临时文件：大小 + ELF 头 + 机器类型 + 本机试运行 version 子命令
+# 成功时 VERIFY_TMP 指向已验证的可执行临时副本；失败时设置 VERIFY_ERR
+verify_part() {
+	local part="$1" expected="$2" ver="$3" arch="$4" cdir="$5"
+	local sz want_machine got_machine tmp out rc
+	VERIFY_TMP=""
+	VERIFY_ERR=""
+	sz=$(wc -c < "$part" 2>/dev/null || echo 0)
+	if [ "$expected" -gt 0 ] && [ "$sz" -ne "$expected" ]; then
+		VERIFY_ERR="文件大小不符（${sz}/${expected}）"
+		return 1
+	fi
+	if ! elf_magic_ok "$part"; then
+		VERIFY_ERR="文件不是有效的 Linux ELF 二进制（头部=$(elf_head_hex "$part")）"
+		return 1
+	fi
+	# 机器类型比对：防止加速站串包返回其他架构的二进制
+	got_machine=$(elf_machine_name "$part")
+	case "$arch" in
+		amd64) want_machine=3e00 ;;
+		arm64) want_machine=b700 ;;
+		armv7) want_machine=2800 ;;
+		*) want_machine="" ;;
+	esac
+	if [ -n "$want_machine" ] && [ -n "$got_machine" ] && [ "$got_machine" != "$arch" ]; then
+		VERIFY_ERR="二进制架构不匹配（文件是 ${got_machine}，本机需要 ${arch}，加速站可能返回了错误的文件）"
+		return 1
+	fi
+	# 试运行：冷启动在慢速存储上可能较慢，超时放宽到 20 秒
+	tmp="$cdir/.trackferry-${ver}-${arch}.tmp"
+	rm -f "$tmp"
+	cp "$part" "$tmp" && chmod 0755 "$tmp" || { VERIFY_ERR="写入临时二进制失败"; return 1; }
+	rc=0
+	out=$(run_timeout 20 "$tmp" version 2>&1) || rc=$?
+	if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+		local hint
+		case "$rc" in
+			124) hint="试运行超时（存储过慢或系统负载过高）" ;;
+			126) hint="无法执行（分区挂载了 noexec 或缺少执行权限）" ;;
+			127) hint="缺少运行环境（动态链接器或库缺失）" ;;
+			*)   hint="退出码 ${rc:-?}" ;;
+		esac
+		rm -f "$tmp"
+		VERIFY_ERR="试运行失败：${hint}（输出：$(printf '%s' "$out" | head -n 1 | head -c 100)）"
+		return 1
+	fi
+	VERIFY_TMP="$tmp"
+	return 0
+}
+
+# 从单个 URL 下载（含续传与重试），只负责传输，不负责内容校验
+download_source() {
+	local url="$1" tries=0 use_range=1 rc=1
+	local curl_pid last_sz last_t sz now dt
+	DL_ERR=""
+	while [ "$tries" -lt 3 ] && [ "$rc" -ne 0 ]; do
+		tries=$((tries + 1))
+		[ -f "$part" ] && [ "$use_range" -eq 1 ] || : > "$part"
+		$CURL_BIN $CURL_OPTS -C - -o "$part" "$url" >"$RUN_DIR/curl.log" 2>&1 &
+		curl_pid=$!
+		last_sz=$(wc -c < "$part" 2>/dev/null || echo 0)
+		last_t=$(date +%s)
+		while kill -0 "$curl_pid" 2>/dev/null; do
+			sleep 2
+			sz=$(wc -c < "$part" 2>/dev/null || echo 0)
+			now=$(date +%s)
+			dt=$((now - last_t)); [ "$dt" -lt 1 ] && dt=1
+			speed=$(awk -v d="$((sz - last_sz))" -v t="$dt" 'BEGIN{ if(d<0) d=0; if(d>=1048576) printf "%.1f MB/s", d/1048576/t; else printf "%d KB/s", d/1024/t }')
+			pct=0
+			[ "$asset_size" -gt 0 ] && pct=$(awk -v s="$sz" -v t="$asset_size" 'BEGIN{ p=s*100/t; if(p>100) p=100; printf "%d", p }')
+			DL_SPEED="$speed"
+			progress downloading "$pct" "$sz" "$asset_size" "下载中" "$ver" "$arch" "$url"
+			last_sz="$sz"; last_t="$now"
+		done
+		wait "$curl_pid"; rc=$?
+		if [ "$rc" -ne 0 ]; then
+			# HTTP 33 / 206 / 416 不支持时清除断点文件整包重下
+			if grep -qiE 'HTTP error 33|range|206|416' "$RUN_DIR/curl.log" 2>/dev/null; then
+				rm -f "$part"; use_range=0
+			else
+				[ "$tries" -lt 3 ] && sleep 2
+			fi
+		fi
+	done
+	DL_ERR=$(tail -n 2 "$RUN_DIR/curl.log" 2>/dev/null | tr '\n' ' ')
+	return "$rc"
+}
+
+do_download() {
+	local target="$1" force="$2" auto="$3"
+	local arch tag ver asset_name asset_size dl_url dl_url_raw cur_url api_json line
+	local bin cdir ddir part tmp cur_ver psize sz
+
+	arch=$(detect_arch)
+	bin=$(uci_get main binary_path '/usr/bin/trackferry-bin')
+	cdir=$(uci_get main config_dir '/etc/trackferry/conf')
+	ddir=$(uci_get main data_dir '/etc/trackferry/data')
+	mkdir -p "$cdir" "$ddir" "$RUN_DIR"
+	part="$cdir/.trackferry-${arch}.part"
+	curl_opts
+
+	update_log "$([ "$auto" = "1" ] && echo "自动更新" || echo "手动更新")任务开始：目标=$target 架构=$arch"
+	progress downloading 0 0 0 "准备中" "" "$arch" ""
+
+	# 1. 解析目标版本
+	case "$target" in
+		""|latest)
+			api_json=$(api_get "/releases/latest") || api_json=""
+			if [ -n "$api_json" ]; then
+				tag=$(printf '%s' "$api_json" | grep -o '"tag_name": *"[^"]*"' | head -n 1 | sed 's/.*: *"//; s/"$//')
+			fi
+			[ -z "$tag" ] && { update_log "无法获取最新版本，请检查网络或加速代理"; progress error 0 0 0 "无法获取最新版本，请检查网络/加速代理" "" "$arch" ""; return 1; }
+			;;
+		*) tag="$target" ;;
+	esac
+	ver=$(printf '%s' "$tag" | sed -E 's/^v//')
+	asset_name="trackferry-${ver}-linux-${arch}"
+
+	# 2. 自动更新时比较版本
+	if [ "$auto" = "1" ] && [ "$force" != "1" ]; then
+		cur_ver=$(current_version)
+		if [ -n "$cur_ver" ] && [ "$(ver_num "$cur_ver")" -ge "$(ver_num "$ver")" ] 2>/dev/null; then
+			update_log "自动更新检查：当前 ${cur_ver} 已是最新版本（最新 ${ver}），无需下载"
+			progress done 100 0 0 "已是最新版本 ${cur_ver}" "$ver" "$arch" ""
+			return 0
+		fi
+	fi
+
+	# 3. 确定下载 URL 与文件大小（API 不可用时回退到固定下载地址）
+	[ -z "$api_json" ] && api_json=$(api_get "/releases/tags/$tag")
+	line=$(printf '%s' "$api_json" | parse_asset "$arch" | head -n 1)
+	asset_size=$(printf '%s' "$line" | awk -F'\t' '{print $2}')
+	dl_url_raw=$(printf '%s' "$line" | awk -F'\t' '{print $3}')
+	[ -n "$dl_url_raw" ] || dl_url_raw="${DL_BASE}/${tag}/${asset_name}"
+	dl_url=$(apply_dl_prefix "$dl_url_raw")
+	[ -n "$asset_size" ] || asset_size=0
+
+	# 断点文件必须来自同一 URL，避免不同来源内容混拼
+	if [ -f "$part" ] && [ -f "$RUN_DIR/part.url" ] && [ "$(cat "$RUN_DIR/part.url" 2>/dev/null)" != "$dl_url" ]; then
+		rm -f "$part"
+	fi
+	if [ "$asset_size" -gt 0 ] && [ -f "$part" ]; then
+		psize=$(wc -c < "$part" 2>/dev/null || echo 0)
+		[ "$psize" -eq "$asset_size" ] || rm -f "$part"
+	fi
+
+	cur_url="$dl_url"
+	update_log "开始下载 $asset_name（大小=${asset_size}B），地址=$cur_url"
+	progress downloading 0 0 "$asset_size" "正在连接" "$ver" "$arch" "$cur_url"
+
+	# 4. 先尝试加速站；传输失败或内容校验失败均自动回退直连 GitHub
+	if [ "$dl_url" != "$dl_url_raw" ]; then
+		if download_source "$dl_url" && verify_part "$part" "$asset_size" "$ver" "$arch" "$cdir"; then
+			:
+		else
+			rm -f "$part" "$cdir/.trackferry-${ver}-${arch}.tmp" 2>/dev/null || true
+			update_log "加速站下载或校验失败（${DL_ERR:-$VERIFY_ERR}），回退直连 GitHub 重试"
+			cur_url="$dl_url_raw"
+			progress downloading 0 0 "$asset_size" "回退直连 GitHub" "$ver" "$arch" "$cur_url"
+			if ! download_source "$cur_url"; then
+				rm -f "$part"
+				update_log "直连下载失败：$DL_ERR"
+				progress error 0 0 "$asset_size" "下载失败：$DL_ERR" "$ver" "$arch" "$cur_url"
+				return 1
+			fi
+			if ! verify_part "$part" "$asset_size" "$ver" "$arch" "$cdir"; then
+				rm -f "$part" "$cdir/.trackferry-${ver}-${arch}.tmp" 2>/dev/null || true
+				update_log "校验失败：$VERIFY_ERR，已删除临时文件"
+				progress error 0 0 "$asset_size" "$VERIFY_ERR" "$ver" "$arch" "$cur_url"
+				return 1
+			fi
+		fi
+	else
+		if ! download_source "$cur_url"; then
+			rm -f "$part"
+			update_log "下载失败：$DL_ERR"
+			progress error 0 0 "$asset_size" "下载失败：$DL_ERR" "$ver" "$arch" "$cur_url"
+			return 1
+		fi
+		if ! verify_part "$part" "$asset_size" "$ver" "$arch" "$cdir"; then
+			rm -f "$part" "$cdir/.trackferry-${ver}-${arch}.tmp" 2>/dev/null || true
+			update_log "校验失败：$VERIFY_ERR，已删除临时文件"
+			progress error 0 0 "$asset_size" "$VERIFY_ERR" "$ver" "$arch" "$cur_url"
+			return 1
+		fi
+	fi
+
+	printf '%s' "$cur_url" > "$RUN_DIR/part.url"
+	sz=$(wc -c < "$part" 2>/dev/null || echo 0)
+	progress installing 100 "$sz" "$asset_size" "校验并安装" "$ver" "$arch" "$cur_url"
+
+	mv -f "$VERIFY_TMP" "$bin" && chmod 0755 "$bin" || {
+		update_log "安装失败（目标路径不可写）"
+		rm -f "$VERIFY_TMP" "$part"
+		progress error 0 0 "$asset_size" "安装失败（目标路径不可写）" "$ver" "$arch" "$cur_url"; return 1
+	}
+	# 安装成功后立即清除临时二进制与旧备份，避免占用路由器存储
+	rm -f "$part" "$cdir"/.trackferry-*.part "$cdir"/.trackferry-*.tmp 2>/dev/null || true
+	rm -f "$cdir/backup"/trackferry-* "$cdir"/trackferry-*.part "$cdir"/trackferry-*.tmp 2>/dev/null || true
+	rmdir "$cdir/backup" 2>/dev/null || true
+	printf '%s' "$ver" > "$RUN_DIR/installed_version"
+	update_log "$([ "$auto" = "1" ] && echo "自动更新" || echo "手动更新")完成：已安装 $ver ($arch)，临时二进制与备份已清理，准备重启服务"
+	# 新二进制已安装：清除崩溃保护状态，确保能重新拉起服务
+	rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times" 2>/dev/null || true
+	echo 0 > "$RUN_DIR/consecutive" 2>/dev/null || true
+	[ -x "$INIT" ] && "$INIT" restart >/dev/null 2>&1 || true
+	progress done 100 "$sz" "$asset_size" "已安装 ${ver} 并重启服务" "$ver" "$arch" "$cur_url"
+}
+
+TARGET=""; FORCE="0"; AUTO="0"; LIST=0; REFRESH_LIST=0
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--target) TARGET="$2"; shift 2 ;;
+		--force) FORCE="$2"; shift 2 ;;
+		--auto) AUTO="1"; shift ;;
+		--arch) ARCH_OVERRIDE="$2"; shift 2 ;;
+		--list-releases) LIST=1; shift ;;
+		--refresh-releases) REFRESH_LIST=1; shift ;;
+		*) shift ;;
+	esac
+done
+
+if [ "$REFRESH_LIST" -eq 1 ]; then
+	rm -f "$RUN_DIR/releases.pid" 2>/dev/null || true
+	list_releases cache
+elif [ "$LIST" -eq 1 ]; then
+	list_releases
+else
+	do_download "$TARGET" "$FORCE" "$AUTO"
+fi

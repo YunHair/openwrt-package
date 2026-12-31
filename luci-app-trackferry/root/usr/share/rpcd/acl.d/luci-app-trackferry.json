@@ -1,0 +1,25 @@
+{
+  "luci-app-trackferry": {
+    "description": "Grant LuCI access to manage TrackFerry service, ports and updates",
+    "read": {
+      "uci": [ "trackferry", "firewall" ],
+      "file": {
+        "/usr/bin/trackferry-ctl status": [ "exec" ],
+        "/usr/bin/trackferry-ctl ports": [ "exec" ],
+        "/usr/bin/trackferry-ctl logs": [ "exec" ],
+        "/usr/bin/trackferry-ctl logs *": [ "exec" ],
+        "/usr/bin/trackferry-ctl version": [ "exec" ],
+        "/usr/bin/trackferry-ctl config": [ "exec" ],
+        "/usr/bin/trackferry-ctl download-status": [ "exec" ],
+        "/usr/bin/trackferry-ctl releases": [ "exec" ],
+        "/usr/bin/trackferry-ctl setup-code": [ "exec" ]
+      }
+    },
+    "write": {
+      "uci": [ "trackferry", "firewall" ],
+      "file": {
+        "/usr/bin/trackferry-ctl *": [ "exec" ]
+      }
+    }
+  }
+}

@@ -1,0 +1,525 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-trackferry 1.5.3\n"
+"Report-Msgid-Bugs-To: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "(limit reached)"
+msgstr "(已达上限)"
+
+msgid "0 means unlimited (only bounded by the crash threshold)."
+msgstr "0 表示不限制（仅受崩溃阈值约束）。"
+
+msgid "24-hour daily time to perform the scheduled check, e.g. 03:00."
+msgstr "每天执行自动更新检查的时间（24 小时制），如 03:00。"
+
+msgid "Address speakers use to fetch songs, e.g. http://192.168.1.1:18561. Leave empty to auto-fill with the local LAN IP and Web port."
+msgstr "音箱取歌地址，如 http://192.168.1.1:18561；留空则自动填入本机局域网 IP 与 Web 端口。"
+
+msgid "Adds Web/TV TCP and 5353/1900 UDP rules to /etc/config/firewall."
+msgstr "在 /etc/config/firewall 中添加 Web/TV TCP 与 5353/1900 UDP 规则。"
+
+msgid "All levels"
+msgstr "全部级别"
+
+msgid "All sources"
+msgstr "全部来源"
+
+msgid "Architecture"
+msgstr "运行架构"
+
+msgid "Auto-detect"
+msgstr "自动识别"
+
+msgid "Auto-refresh"
+msgstr "自动刷新"
+
+msgid "Auto-restart after crash"
+msgstr "崩溃后自动重启"
+
+msgid "Auto-restart delay (seconds)"
+msgstr "自动重启延迟（秒）"
+
+msgid "Auto-update binary"
+msgstr "自动更新二进制"
+
+msgid "Basic Settings"
+msgstr "基本设置"
+
+msgid "Binary Path"
+msgstr "二进制路径"
+
+msgid "Binary path"
+msgstr "二进制路径"
+
+msgid "CPU Usage"
+msgstr "CPU 占用"
+
+msgid "Cache Directory"
+msgstr "缓存目录"
+
+msgid "Cache directory"
+msgstr "缓存目录"
+
+msgid "Cancel Download"
+msgstr "取消下载"
+
+msgid "Check interval (days)"
+msgstr "检查间隔（天）"
+
+msgid "Check time (HH:MM)"
+msgstr "检查时间（时:分）"
+
+msgid "Clear Logs"
+msgstr "清空日志"
+
+msgid "Click \"Save & Apply\" to regenerate config.yaml, the /cache symlink and firewall rules, then restart the service."
+msgstr "点「保存并应用」后重新生成 config.yaml、/cache 软链与防火墙规则并重启服务。"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Comma-separated name fragments; * means all, empty means none."
+msgstr "逗号分隔的名字片段；* 表示全部，留空表示不允许。"
+
+msgid "Command failed, exit code "
+msgstr "命令执行失败，退出码 "
+
+msgid "Config Directory"
+msgstr "配置目录"
+
+msgid "Config directory"
+msgstr "配置目录"
+
+msgid "Configuration generated and applied"
+msgstr "配置已生成并应用"
+
+msgid "Configure paths, ports, TrackFerry options, crash protection and firewall rules."
+msgstr "配置路径、端口、TrackFerry 参数、崩溃保护与防火墙规则。"
+
+msgid "Consecutive Restarts / Auto-Restart"
+msgstr "连续重启 / 自动重启"
+
+msgid "Console output: "
+msgstr "控制台输出："
+
+msgid "Crash Guard & Auto-Restart"
+msgstr "崩溃保护与自动重启"
+
+msgid "Crash Guard Triggered"
+msgstr "崩溃保护已触发"
+
+msgid "Crash statistics window (seconds)"
+msgstr "统计窗口（秒）"
+
+msgid "Crash threshold (count)"
+msgstr "崩溃阈值（次）"
+
+msgid "Crashes in Window"
+msgstr "窗口内崩溃次数"
+
+msgid "Creates a /cache symlink to this directory."
+msgstr "自动创建 /cache 软链指向此目录。"
+
+msgid "Current State"
+msgstr "当前状态"
+
+msgid "Current Version"
+msgstr "当前版本"
+
+msgid "Daemon events: "
+msgstr "守护进程事件："
+
+msgid "Data Directory"
+msgstr "数据目录"
+
+msgid "Data directory"
+msgstr "数据目录"
+
+msgid "Debug"
+msgstr "调试"
+
+msgid "Detected Architecture"
+msgstr "识别架构"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Download & Install"
+msgstr "下载与安装"
+
+msgid "Download & Install Selected"
+msgstr "下载并安装所选版本"
+
+msgid "Download & Update"
+msgstr "下载与更新"
+
+msgid "Download and update logs are shown on the Runtime Logs page."
+msgstr "下载与更新日志已整合到「运行日志」页面。"
+
+msgid "Download started"
+msgstr "下载任务已启动"
+
+msgid "Download the official Linux binary from GitHub Releases with architecture detection, mirror acceleration and resumable transfers."
+msgstr "从官方 GitHub Release 下载 Linux 二进制，支持架构自动识别、加速站前缀与断点续传。"
+
+msgid "Downloading"
+msgstr "下载中"
+
+msgid "Error"
+msgstr "错误"
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "Failed to fetch releases"
+msgstr "获取发布版本失败"
+
+msgid "Failed to fetch releases: "
+msgstr "获取发布版本失败："
+
+msgid "Failed to fetch status:"
+msgstr "获取状态失败："
+
+msgid "Failed to save target architecture"
+msgstr "保存目标架构失败"
+
+msgid "Failed to save target architecture: "
+msgstr "保存目标架构失败："
+
+msgid "Fallback mirror for the holiday-cn calendar used by the music alarm; {year} is replaced with the current year."
+msgstr "音乐闹钟法定工作日/休息日数据（holiday-cn）的备用加速地址；{year} 代表年份。"
+
+msgid "Feiniu Music URL (optional)"
+msgstr "飞牛音乐地址（可选）"
+
+msgid "Fetch Release List"
+msgstr "获取发布版本列表"
+
+msgid "Fetched %d releases"
+msgstr "成功获取 %d 个版本"
+
+msgid "Fetching release list…"
+msgstr "正在获取发布列表…"
+
+msgid "Firewall"
+msgstr "防火墙"
+
+msgid "First-Time Setup Code"
+msgstr "首次使用初始化码"
+
+msgid "GitHub mirror prefix"
+msgstr "GitHub 加速站前缀"
+
+msgid "Holiday calendar URL (optional)"
+msgstr "节假日日历地址（可选）"
+
+msgid "Idle"
+msgstr "空闲"
+
+msgid "If the admin password is already set, log in directly. To reset it in binary mode, run:"
+msgstr "若管理密码已经设置过，直接登录即可。二进制模式下忘记密码可执行："
+
+msgid "Info"
+msgstr "信息"
+
+msgid "Installed Information"
+msgstr "当前安装信息"
+
+msgid "Installing"
+msgstr "安装中"
+
+msgid "Invalid response: "
+msgstr "响应格式异常："
+
+msgid "LAN casting (DLNA / Chromecast)"
+msgstr "局域网投放（DLNA / Chromecast）"
+
+msgid "Level"
+msgstr "级别"
+
+msgid "Lines"
+msgstr "显示行数"
+
+msgid "Loading…"
+msgstr "加载中…"
+
+msgid "Log is large; only the latest entries are shown."
+msgstr "日志较多，仅显示最近的部分。"
+
+msgid "Login session expired. Please refresh the page and log in again."
+msgstr "登录状态已过期，请刷新页面重新登录。"
+
+msgid "Logs"
+msgstr "运行日志"
+
+msgid "LuCI actions"
+msgstr "界面操作"
+
+msgid "LuCI actions log: "
+msgstr "界面操作日志："
+
+msgid "LuCI frontend + official Linux binary mode; live process states and resources."
+msgstr "LuCI 界面 + 官方 Linux 二进制运行模式，实时显示进程状态与资源占用。"
+
+msgid "MV directory (optional)"
+msgstr "MV 文件夹（可选）"
+
+msgid "Maps to music_dir in config.yaml."
+msgstr "对应 config.yaml 中的 music_dir。"
+
+msgid "Maps to mv_dir in config.yaml."
+msgstr "对应 config.yaml 中的 mv_dir。"
+
+msgid "Max consecutive restarts"
+msgstr "最大连续重启次数"
+
+msgid "Memory Usage"
+msgstr "内存占用"
+
+msgid "Mirror root ending with /, e.g. https://ghfast.top/ ; used for both API and release downloads."
+msgstr "加速站根地址（以 / 结尾），如 https://ghfast.top/；同时用于 GitHub API 与二进制下载。"
+
+msgid "Music directory (optional)"
+msgstr "音乐文件夹（可选）"
+
+msgid "No logs yet. Start the service first."
+msgstr "暂无日志，请先启动服务。"
+
+msgid "No matching log entries"
+msgstr "没有匹配的日志"
+
+msgid "No output; make sure the service is running."
+msgstr "暂无输出，请确认服务已运行"
+
+msgid "Not installed"
+msgstr "未安装"
+
+msgid "Not set"
+msgstr "未设置"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "Official Releases"
+msgstr "官方发布页"
+
+msgid "On"
+msgstr "开启"
+
+msgid "Only crashes within this period are counted."
+msgstr "仅统计该时间窗口内的异常退出次数。"
+
+msgid "Open ports automatically on apply"
+msgstr "应用配置时自动放行端口"
+
+msgid "Open the admin URL and enter this code to set the admin password; it becomes invalid afterwards."
+msgstr "打开管理地址，填入初始化码设置管理员密码；设好后失效。"
+
+msgid "PID"
+msgstr "进程号"
+
+msgid "Path to the official Linux binary; must be executable."
+msgstr "官方 Linux 二进制文件路径，需具备可执行权限。"
+
+msgid "Periodically check GitHub for updates; downloads, verifies, installs and restarts when a new release is found. Temporary files are cleaned up automatically."
+msgstr "按检查间隔自动查询 GitHub 更新，发现新版本后下载、校验、安装并重启；临时二进制与旧备份会自动清理。"
+
+msgid "Pick one source to load only its log (keeps the page light); “All sources” merges them by time. Filter by level or keyword within the loaded source."
+msgstr "选择单个来源时只加载该来源日志（避免占用）；选「全部来源」时按时间合并。可在当前来源内按级别或关键字筛选。"
+
+msgid "Please select a release version first"
+msgstr "请先选择发布版本"
+
+msgid "Port / TV Port"
+msgstr "端口 / TV 端口"
+
+msgid "Processes / Threads"
+msgstr "进程 / 线程"
+
+msgid "Program log: "
+msgstr "程序日志："
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Refresh Now"
+msgstr "立即刷新"
+
+msgid "Release list fetch timed out. Tap \"Fetch Release List\" to retry."
+msgstr "获取发布列表超时，请点「获取发布列表」重试。"
+
+msgid "Release version"
+msgstr "发布版本"
+
+msgid "Reset Crash Stats"
+msgstr "清零崩溃统计"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "Restart Delay / Max Retries"
+msgstr "重启延迟 / 最大次数"
+
+msgid "Running"
+msgstr "运行中"
+
+msgid "Runtime"
+msgstr "运行日志"
+
+msgid "Runtime Information"
+msgstr "运行信息"
+
+msgid "Search keyword"
+msgstr "搜索关键字"
+
+msgid "Select a release"
+msgstr "选择发布版本"
+
+msgid "Service events"
+msgstr "服务事件"
+
+msgid "Settings"
+msgstr "服务设置"
+
+msgid "Show Setup Code"
+msgstr "查看初始化码"
+
+msgid "Showing %d"
+msgstr "显示 %d 条"
+
+msgid "Source"
+msgstr "来源"
+
+msgid "Source zone"
+msgstr "放行来源区域"
+
+msgid "Speaker Media URL"
+msgstr "音箱取歌地址"
+
+msgid "Speaker media URL (optional)"
+msgstr "音箱取歌地址（可选）"
+
+msgid "Speakers allowed for takeover"
+msgstr "允许接管的音箱"
+
+msgid "Start"
+msgstr "启动"
+
+msgid "Start on boot"
+msgstr "开机自启"
+
+msgid "Start the TrackFerry service automatically at boot."
+msgstr "开机时由 procd 自动启动 TrackFerry 服务。"
+
+msgid "Status"
+msgstr "运行状态"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Stop auto-restarting after this many abnormal exits within the window."
+msgstr "窗口内异常退出达到该次数后停止自动重启，避免反复重启。"
+
+msgid "Stopped"
+msgstr "未运行"
+
+msgid "Stores config.yaml and temporary download files (TRACKFERRY_CONFIG)."
+msgstr "存放 config.yaml 与临时下载文件，对应 TRACKFERRY_CONFIG。"
+
+msgid "Stores database, credentials and app settings (data_dir in config.yaml)."
+msgstr "存放数据库、登录凭据与应用设置，对应 config.yaml 中的 data_dir。"
+
+msgid "TV port"
+msgstr "TV 端口"
+
+msgid "Target Architecture"
+msgstr "目标架构"
+
+msgid "Total %d"
+msgstr "共 %d 条"
+
+msgid "TrackFerry"
+msgstr "TrackFerry"
+
+msgid "TrackFerry logs are loaded one source at a time: program runtime log, daemon events, LuCI actions and download/update records."
+msgstr "TrackFerry 日志按来源分别加载：程序运行日志、守护进程事件、LuCI 界面操作与下载/更新记录。"
+
+msgid "TrackFerry · Download & Update"
+msgstr "TrackFerry · 下载与更新"
+
+msgid "TrackFerry · Runtime Logs"
+msgstr "TrackFerry · 运行日志"
+
+msgid "TrackFerry · Settings"
+msgstr "TrackFerry · 服务设置"
+
+msgid "TrackFerry · Status"
+msgstr "TrackFerry · 运行状态"
+
+msgid "Update & download"
+msgstr "更新与下载"
+
+msgid "Update Settings"
+msgstr "更新设置"
+
+msgid "Update log: "
+msgstr "更新与下载日志："
+
+msgid "Uptime"
+msgstr "运行时长"
+
+msgid "Used for lossless-to-MP3 conversion; leave empty to use ffmpeg from PATH."
+msgstr "无损转 MP3 用，留空则使用 PATH 中的 ffmpeg。"
+
+msgid "Usually \"lan\"; use * for any zone."
+msgstr "一般填 lan；如需任意区域可填 *。"
+
+msgid "Warn"
+msgstr "注意"
+
+msgid "Web & speaker media port"
+msgstr "Web 与音箱取歌端口"
+
+msgid "Web Admin URL"
+msgstr "Web 管理地址"
+
+msgid "When disabled, the process will not be relaunched after an abnormal exit."
+msgstr "关闭时，进程异常退出后不再拉起。"
+
+msgid "Window / Threshold"
+msgstr "统计窗口 / 阈值"
+
+msgid "e.g. :18561; the TCP port is opened in the firewall automatically."
+msgstr "如 :18561；对应 TCP 端口会自动放行。"
+
+msgid "e.g. :18562; set to off to disable TV connections."
+msgstr "如 :18562；设为 off 可关闭 TV 连接。"
+
+msgid "e.g. https://192.168.1.10:8443 for custom-port auto-discovery."
+msgstr "如 https://192.168.1.10:8443，用于飞牛音乐自定义端口时自动发现。"
+
+msgid "events.jsonl not found; showing program console output only."
+msgstr "未找到程序内部日志 events.jsonl，当前只显示程序控制台输出。"
+
+msgid "ffmpeg path (optional)"
+msgstr "ffmpeg 路径（可选）"
+
+msgid "installed"
+msgstr "已安装"
+
+msgid "of RAM"
+msgstr "占内存"
+
+msgid "open"
+msgstr "放行"
+
+msgid "times"
+msgstr "次"
+
+msgid "unlimited"
+msgstr "不限"
