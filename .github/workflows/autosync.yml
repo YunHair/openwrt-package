@@ -100,8 +100,7 @@ jobs:
           "https://github.com/YunHair/luci-app-wechatpush-pro|main|full| |luci-app-wechatpush-pro"
           "https://github.com/YunHair/luci-app-ctstat|main|full| |luci-app-ctstat"
           "https://github.com/YunHair/luci-app-filebrowser-quantum|main|full| |luci-app-filebrowser-quantum"
-
-          
+          "https://github.com/YunHair/luci-app-trackferry|main|full| |luci-app-trackferry"
           
 
           # 示例2: 同步子目录内容到目标目录（适用于 Makefile 在子目录的情况）
