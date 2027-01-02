@@ -75,4 +75,9 @@ rm -f /tmp/luci-indexcache.* 2>/dev/null || true
 rm -rf /tmp/luci-modulecache/ 2>/dev/null || true
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
 
+# 同步自动更新计划任务：auto_update=1 时在 /etc/crontabs/root 写入条目，否则移除旧条目
+if [ -x /usr/bin/trackferry-ctl ]; then
+	/usr/bin/trackferry-ctl sync-cron >/dev/null 2>&1 || true
+fi
+
 exit 0

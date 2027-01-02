@@ -16,6 +16,8 @@ LOG_FILE="$RUN_DIR/console.log"
 CONSOLE_MAX_LINES=1200
 CONSOLE_KEEP_LINES=600
 CONSOLE_GUARD_PID=""
+AUTO_GUARD_PID=""
+AUTO_GUARD_INTERVAL="${TRACKFERRY_AUTO_INTERVAL:-60}"
 
 mkdir -p "$RUN_DIR" 2>/dev/null || true
 
@@ -79,9 +81,33 @@ stop_console_guard() {
 	CONSOLE_GUARD_PID=""
 }
 
+# 自动更新定时器：主循环拉起二进制后会阻塞在 wait，原先写在循环里的检查在二进制
+# 长期运行时永不执行（只有守护进程重启时才看一眼）。改由独立后台子进程定时调用
+# trackferry-ctl auto-update-tick，与 /etc/crontabs/root 里的计划任务互为兜底。
+start_auto_update_guard() {
+	[ -n "$AUTO_GUARD_PID" ] && return 0
+	(
+		while :; do
+			sleep "$AUTO_GUARD_INTERVAL" &
+			wait $! 2>/dev/null
+			[ "$(cat "$RUN_DIR/pid" 2>/dev/null || true)" = "$$" ] || break
+			"$CTL" auto-update-tick >/dev/null 2>&1
+		done
+	) &
+	AUTO_GUARD_PID=$!
+}
+
+stop_auto_update_guard() {
+	[ -n "$AUTO_GUARD_PID" ] || return 0
+	kill "$AUTO_GUARD_PID" 2>/dev/null || true
+	wait "$AUTO_GUARD_PID" 2>/dev/null || true
+	AUTO_GUARD_PID=""
+}
+
 cleanup() {
 	STOPPING=1
 	stop_console_guard
+	stop_auto_update_guard
 	echo stopped > "$RUN_DIR/state"
 	local p="$CHILD"
 	[ -z "$p" ] && p="$ADOPT_PID"
@@ -216,43 +242,10 @@ adopt_running() {
 	return 0
 }
 
-maybe_auto_update() {
-	local on days ctime last now need hh mm cur_h cur_m cur_min tgt_min delta diff
-	on=$(uci_get update auto_update '0')
-	[ "$on" = "1" ] || return 0
-	[ -x "$DOWNLOADER" ] || return 0
-	days=$(dec10 "$(uci_get update check_days '1')")
-	ctime=$(uci_get update check_time '03:00')
-	[ "$days" -gt 0 ] 2>/dev/null || days=1
-	case "$ctime" in
-		[0-9][0-9]:[0-5][0-9]) ;;
-		*) ctime="03:00" ;;
-	esac
-	hh=$(dec10 "${ctime%%:*}")
-	mm=$(dec10 "${ctime##*:}")
-	need=$((days * 86400))
-	last=$(cat "$RUN_DIR/last_update_check" 2>/dev/null || echo 0)
-	[ -n "$last" ] || last=0
-	now=$(date +%s)
-	diff=$((now - last))
-	[ "$diff" -ge "$need" ] 2>/dev/null || return 0
-	cur_h=$(dec10 "$(date +%H)")
-	cur_m=$(dec10 "$(date +%M)")
-	cur_min=$((cur_h * 60 + cur_m))
-	tgt_min=$((hh * 60 + mm))
-	delta=$((cur_min - tgt_min))
-	[ "$delta" -lt 0 ] && delta=$((delta + 1440))
-	# 到达设定时刻后 60 分钟内执行；若已超过一个完整周期仍未检查则立即补检
-	if [ "$delta" -le 60 ] || [ "$diff" -ge "$((need + 86400))" ]; then
-		echo "$now" > "$RUN_DIR/last_update_check"
-		log_msg "自动更新检查开始（每 ${days} 天 ${ctime}）"
-		"$DOWNLOADER" --auto >> "$RUN_DIR/update.log" 2>&1 &
-	fi
-}
-
 echo $$ > "$RUN_DIR/pid"
 rm -f "$RUN_DIR/crashed" "$RUN_DIR/stopping" "$RUN_DIR/halt_reason"
 echo starting > "$RUN_DIR/state"
+start_auto_update_guard
 
 while [ "$STOPPING" -eq 0 ]; do
 	BIN=$(uci_get main binary_path '/usr/bin/trackferry-bin')
@@ -302,7 +295,6 @@ while [ "$STOPPING" -eq 0 ]; do
 	fi
 
 	prune_crashes "$WINDOW"
-	maybe_auto_update
 	CRASHES=$(crash_count "$WINDOW")
 
 	# 崩溃保护：统计窗口内崩溃次数超限，或超过最大重启次数，或关闭自动重启

@@ -126,7 +126,13 @@ return view.extend({
 	},
 
 	handleSaveApply: function(ev) {
-		return this.super('handleSaveApply', [ev]);
+		var self = this;
+		// 保存并应用后调用 ctl apply：重新生成配置并把自动更新计划任务同步进 /etc/crontabs/root
+		return this.super('handleSaveApply', [ev]).then(function() {
+			return tf.callCtl(['apply']).then(function(res) {
+				tf.notify(res.msg || _('Configuration generated and applied'));
+			});
+		}).catch(function(e) { tf.notify(e.message, true); });
 	},
 
 	setDlMsg: function(text) {

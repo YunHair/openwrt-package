@@ -6,7 +6,9 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 UCI_FILE="${TRACKFERRY_UCI:-/etc/config/trackferry}"
 RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
 INIT=/etc/init.d/trackferry
-CTL_BIN=/usr/bin/trackferry-download
+CTL_BIN="${TRACKFERRY_DOWNLOADER:-/usr/bin/trackferry-download}"
+CRONTAB_FILE="${TRACKFERRY_CRONTAB:-/etc/crontabs/root}"
+CRON_TAG='# trackferry-auto-update'
 CHOWN_BIN="${TRACKFERRY_CHOWN:-chown}"
 LS_BIN="${TRACKFERRY_LS:-ls}"
 CHMOD_BIN="${TRACKFERRY_CHMOD:-chmod}"
@@ -74,6 +76,126 @@ yaml_quote() {
 
 bool_yaml() {
 	case "$1" in 1|true|on|yes|enable) echo true ;; *) echo false ;; esac
+}
+
+dec10() {
+	local v; v=$(printf '%s' "$1" | sed 's/^0*//')
+	printf '%s' "${v:-0}"
+}
+
+# 自动更新：由 cron 计划任务（对用户可见，宿主机 crond 到点执行）+ 守护进程后台定时器
+# （cron 未运行时兜底）共同触发 `trackferry-ctl auto-update-tick`。
+# 这里维护 /etc/crontabs/root 里带标记的一行；关闭自动更新或改时间后由 prepare/apply 同步。
+sync_cron() {
+	local on time hh mm line tmp old new
+	on=$(uci_get update auto_update '0')
+	line=""
+	if [ "$on" = "1" ]; then
+		time=$(uci_get update check_time '03:00')
+		case "$time" in
+			[0-9]:[0-5][0-9])     time="0$time" ;;
+			[0-9][0-9]:[0-5][0-9]) ;;
+			*) time="03:00" ;;
+		esac
+		hh=$(dec10 "${time%%:*}")
+		mm=$(dec10 "${time##*:}")
+		line="$mm $hh * * * /usr/bin/trackferry-ctl auto-update-tick >/dev/null 2>&1 $CRON_TAG"
+	fi
+	mkdir -p "${CRONTAB_FILE%/*}" 2>/dev/null || true
+	tmp="$CRONTAB_FILE.tf.$$"
+	: > "$tmp" 2>/dev/null || return 0
+	if [ -f "$CRONTAB_FILE" ]; then
+		grep -v 'trackferry-auto-update' "$CRONTAB_FILE" 2>/dev/null | awk '{ print }' >> "$tmp"
+	fi
+	if [ -n "$line" ]; then printf '%s\n' "$line" >> "$tmp"; fi
+	old=$(cat "$CRONTAB_FILE" 2>/dev/null || true)
+	new=$(cat "$tmp" 2>/dev/null || true)
+	# 关闭且原本没有 crontab：不凭空创建空文件
+	if [ -z "$line" ] && [ ! -f "$CRONTAB_FILE" ]; then
+		rm -f "$tmp"
+		return 0
+	fi
+	# 内容未变不重写，避免 crond 每次轮询都重载计划任务
+	if [ -f "$CRONTAB_FILE" ] && [ "$old" = "$new" ]; then
+		rm -f "$tmp"
+		return 0
+	fi
+	cat "$tmp" > "$CRONTAB_FILE" 2>/dev/null || { rm -f "$tmp"; return 0; }
+	rm -f "$tmp"
+	"$CHMOD_BIN" 0600 "$CRONTAB_FILE" 2>/dev/null || true
+	return 0
+}
+
+do_sync_cron() {
+	sync_cron
+	printf '{"ok":true}\n'
+}
+
+# 调度判定（原先写在守护进程主循环里，但主循环启动二进制后会阻塞在 wait，
+# 二进制长期运行时永远到不了那段代码；只有守护进程重启才检查一次）。
+# 现在 cron 到点每天调用本命令（以及守护进程后台定时器兜底），按 check_days/check_time
+# 判定是否执行：到达设定时刻后 60 分钟内 && 距上次检查已满 check_days 天；错过多天则立即补检。
+do_auto_update_tick() {
+	local on days ctime last now need hh mm cur_h cur_m cur_min tgt_min delta diff lock tz
+	on=$(uci_get update auto_update '0')
+	[ "$on" = "1" ] || { printf '{"ok":true,"action":"skip","reason":"disabled"}\n'; return 0; }
+	[ -x "$CTL_BIN" ] || { printf '{"ok":false,"action":"skip","reason":"no-downloader","msg":"缺少下载程序"}'; return 0; }
+	# 与系统时区一致（cron 环境变量很少）
+	if command -v uci >/dev/null 2>&1; then
+		tz=$(uci -q get system.@system[0].timezone 2>/dev/null || true)
+		[ -n "$tz" ] && export TZ="$tz"
+	fi
+	days=$(dec10 "$(uci_get update check_days '1')")
+	[ "$days" -gt 0 ] 2>/dev/null || days=1
+	ctime=$(uci_get update check_time '03:00')
+	case "$ctime" in
+		[0-9]:[0-5][0-9])      ctime="0$ctime" ;;
+		[0-9][0-9]:[0-5][0-9]) ;;
+		*) ctime="03:00" ;;
+	esac
+	hh=$(dec10 "${ctime%%:*}")
+	mm=$(dec10 "${ctime##*:}")
+	need=$((days * 86400))
+	now="${TRACKFERRY_NOW:-$(date +%s)}"
+	case "$now" in ''|*[!0-9]*) now=$(date +%s) ;; esac
+	last=$(cat "$RUN_DIR/last_update_check" 2>/dev/null || echo 0)
+	case "$last" in ''|*[!0-9]*) last=0 ;; esac
+	# 时钟回拨（无 RTC 设备重启后时间回到过去）时，旧的未来时间戳会让检查被无限推迟
+	[ "$last" -gt "$now" ] && last=0
+	diff=$((now - last))
+	if [ -n "${TRACKFERRY_HM:-}" ]; then
+		cur_h=$(dec10 "${TRACKFERRY_HM%%:*}"); cur_m=$(dec10 "${TRACKFERRY_HM##*:}")
+	else
+		cur_h=$(dec10 "$(date +%H)"); cur_m=$(dec10 "$(date +%M)")
+	fi
+	cur_min=$((cur_h * 60 + cur_m))
+	tgt_min=$((hh * 60 + mm))
+	delta=$((cur_min - tgt_min))
+	[ "$delta" -lt 0 ] && delta=$((delta + 1440))
+	if [ "$diff" -lt "$need" ] 2>/dev/null || { [ "$delta" -gt 60 ] && [ "$diff" -lt "$((need + 86400))" ]; }; then
+		printf '{"ok":true,"action":"skip","reason":"waiting","interval_days":%s,"time":"%s"}\n' "$days" "$ctime"
+		return 0
+	fi
+	# 防并发：cron 与守护进程后台定时器可能同时在窗口内触发
+	lock="$RUN_DIR/auto_update.lock"
+	if ! mkdir "$lock" 2>/dev/null; then
+		printf '{"ok":true,"action":"skip","reason":"busy"}\n'
+		return 0
+	fi
+	# 抢到锁后重读，避免另一个触发刚刚已完成检查
+	last=$(cat "$RUN_DIR/last_update_check" 2>/dev/null || echo 0)
+	case "$last" in ''|*[!0-9]*) last=0 ;; esac
+	[ "$last" -gt "$now" ] && last=0
+	if [ "$((now - last))" -lt "$need" ] 2>/dev/null; then
+		rmdir "$lock" 2>/dev/null || true
+		printf '{"ok":true,"action":"skip","reason":"waiting","interval_days":%s,"time":"%s"}\n' "$days" "$ctime"
+		return 0
+	fi
+	echo "$now" > "$RUN_DIR/last_update_check"
+	ctl_log info "自动更新检查开始（每 ${days} 天 ${ctime}）"
+	"$CTL_BIN" --auto >> "$RUN_DIR/update.log" 2>&1 &
+	rmdir "$lock" 2>/dev/null || true
+	printf '{"ok":true,"action":"started","interval_days":%s,"time":"%s"}\n' "$days" "$ctime"
 }
 
 yaml_list() {
@@ -286,6 +408,8 @@ do_prepare() {
 	ensure_traverse "$bdir" "$uid" "$gid"
 	ensure_traverse "$ddir" "$uid" "$gid"
 	ensure_traverse "$cdir" "$uid" "$gid"
+	# 让自动更新的 crontab 条目跟随设置（安装后首次 prepare、保存应用、服务启动都会同步）
+	sync_cron
 	printf '%s' "$cf"
 }
 
@@ -1212,6 +1336,8 @@ case "$1" in
 	download-cancel) do_download_cancel ;;
 	releases)   do_releases ;;
 	releases-refresh) do_releases_refresh ;;
+	auto-update-tick) do_auto_update_tick ;;
+	sync-cron)  do_sync_cron ;;
 	config)     do_config_show ;;
-	*) echo '{"ok":false,"msg":"用法: trackferry-ctl status|start|stop|restart|enable|disable|apply|ports|ports-open|ports-close|logs|update-logs|setup-code|version|download|download-status|download-cancel|releases|releases-refresh|config|prepare"}'; exit 1 ;;
+	*) echo '{"ok":false,"msg":"用法: trackferry-ctl status|start|stop|restart|enable|disable|apply|ports|ports-open|ports-close|logs|update-logs|setup-code|version|download|download-status|download-cancel|releases|releases-refresh|auto-update-tick|sync-cron|config|prepare"}'; exit 1 ;;
 esac

@@ -23,11 +23,11 @@ LuCI 菜单「服务 → TrackFerry」下有四个页面：
 
 ## 安装
 
-**方式一：直接用 IPK**（当前版本 1.5.3，见 [Releases](https://github.com/YunHair/luci-app-trackferry/releases)）
+**方式一：直接用 IPK**（当前版本 1.5.4，见 [Releases](https://github.com/YunHair/luci-app-trackferry/releases)）
 
 ```sh
-opkg install /tmp/luci-app-trackferry_1.5.3_all.ipk
-opkg install /tmp/luci-i18n-trackferry-zh-cn_1.5.3_all.ipk   # 简体中文，可选
+opkg install /tmp/luci-app-trackferry_1.5.4_all.ipk
+opkg install /tmp/luci-i18n-trackferry-zh-cn_1.5.4_all.ipk   # 简体中文，可选
 ```
 
 **方式二：从源码编译**
